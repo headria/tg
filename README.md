@@ -4,9 +4,8 @@ A Telegram library in Rust. The goal is one library for the three ways of
 talking to Telegram: raw MTProto, the client API for user accounts, and the
 Bot API, with feature parity with [Kurigram](https://github.com/kurigram-org/kurigram).
 
-It is at an early stage. The protocol foundation is here, and a client that
-connects, signs in as a bot or a user, runs raw API requests, and delivers
-updates in order.
+The protocol is here, a client for user accounts and bots over MTProto, and
+the whole Bot API over HTTPS.
 
 ## What works
 
@@ -19,6 +18,7 @@ updates in order.
 | `tg-mtproto` | Transports (abridged, intermediate, padded intermediate, full, and the obfuscated framing that MTProxies speak), the key exchange, the encrypted message envelope, and the session state machine (containers, acknowledgements, RPC results and errors, gzip both ways, salt and bad-message recovery, repeated and stale messages dropped, the clock corrected, the server's state and resend requests answered, lost answers asked for again) |
 | `tg-client` | An async client on Tokio: connects over TCP (plain, padded or obfuscated) or HTTPS, directly or through a SOCKS5 or HTTP proxy or an MTProxy (plain and `dd` secrets), creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), downloads and uploads files (parts in parallel, big files, files on other data centres with the sign-in copied over), sends, edits, forwards, copies, deletes, pins and fetches messages (text, photos, files, albums, replies, scheduled messages) and reads a chat's history page by page, searches a chat or all chats, lists the chat list (pinned, archived, unread counts), describes chats in full, lists and finds members (by status or name), bans, restricts and promotes them, creates, joins (by username or invite link), leaves, renames, archives and pins chats, exports invite links, lists, imports, adds and deletes contacts (with when each was last seen), searches people and chats by name, blocks and unblocks, fetches users, their common chats and profile photos, and changes the account's name, bio, username and profile photo, sends polls and quizzes, votes and closes them, reacts to messages and sets a chat's reactions, sends dice, locations, venues, contacts and media from the web, lists, creates, edits, pins and deletes forum topics, builds buttons and keyboards, asks bots inline and presses their buttons, and as a bot answers callback and inline queries (articles, photos and files), edits inline messages on the data centre that holds them, and sets its commands (by scope and language) and profile, runs handlers for new, edited and deleted messages, button presses and inline queries in groups with filters that combine (commands, chat kinds, media, senders and more) on a pool of workers, reads and writes the Bot API's `file_id` and `file_unique_id` (to send and download files by them), writes and reads formatting as HTML or Markdown (entity offsets in UTF-16), keeps a peer cache (access hashes, usernames, phone numbers, Bot API ids) filled from every result and update, and saves and loads the session, update state and peers included |
 
+| `tg-botapi` | The Bot API over HTTPS (Bot API 10.5: 194 methods, 396 structs and 30 enums), generated from its documentation as data: a function per method with the required parameters and setters for the rest, requests sent as JSON or, with files, as multipart (uploads from memory or disk, attached by name inside albums and other JSON), flood waits waited out up to a threshold, long polling, webhooks with the secret checked, file downloads (also from a local Bot API server's disk), enums for every type with subtypes told apart by their tags (with an `Unknown` variant for newer kinds), and a dispatcher with filters like the client's that asks only for the kinds of update it handles. Tokens never appear in errors or debug output |
 Everything below the client is free of IO: it turns bytes into bytes, so the
 same code can serve a blocking socket, an async runtime or a test.
 
@@ -49,8 +49,7 @@ A session file holds the account's keys. Keep it as you would a password.
 
 1. CDN downloads.
 2. The session stored in SQLite as well as in a file; message ids and peers that were only seen in part (`min`), through the messages they were seen in.
-3. The Bot API surface over HTTPS.
-4. MTProxies with imitation-TLS (`ee`) secrets.
+3. MTProxies with imitation-TLS (`ee`) secrets.
 
 ## Building and testing
 
@@ -96,6 +95,10 @@ contacts, and `-- --search NAME` finds people and chats.
 written with the dispatcher, that repeats what it is sent, answers a button
 and inline queries. It keeps its session in `bot.session`.
 
+For the Bot API, `TG_BOT_TOKEN=... cargo run -p tg-botapi --example get_me`
+asks who the bot is (without a token, the Bot API's 401 shows that requests get
+through), and `--example echo` runs a bot that sends back what it is sent.
+
 `cargo run -p tg-mtproto --example handshake` does the key exchange alone,
 over a blocking socket.
 
@@ -104,6 +107,10 @@ over a blocking socket.
 `schema/api.tl` and `schema/mtproto.tl` come unchanged from
 [Telegram Desktop](https://github.com/telegramdesktop/tdesktop/tree/dev/Telegram/SourceFiles/mtproto/scheme).
 To move to a new layer, replace them and rebuild.
+
+`crates/tg-botapi/spec/api.json` is the Bot API's documentation as data, from
+[telegram-bot-api-spec](https://github.com/PaulSonOfLars/telegram-bot-api-spec)
+(MIT). To move to a new Bot API version, replace it and rebuild.
 
 ## Test keys
 

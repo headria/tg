@@ -1,6 +1,6 @@
 //! Ways to exchange packets with a data centre.
 //!
-//! A [`Connection`] sends and receives whole MTProto packets. Over TCP it
+//! A `Connection` sends and receives whole MTProto packets. Over TCP it
 //! frames them on a stream. Over HTTPS (the `http` feature) each packet is
 //! the body of a POST, and the server's packets come back as the responses.
 

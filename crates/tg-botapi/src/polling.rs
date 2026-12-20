@@ -1,0 +1,90 @@
+use std::collections::VecDeque;
+
+use crate::types::Update;
+use crate::{Bot, Error};
+
+/// Fetches updates by long polling, one at a time. An update counts as
+/// handled, and isn't fetched again, once the next one is asked for.
+///
+/// Long polling doesn't work while the bot has a webhook: the Bot API
+/// answers 409 until [`delete_webhook`](Bot::delete_webhook) is called.
+#[derive(Debug)]
+pub struct Poller {
+    bot: Bot,
+    offset: Option<i64>,
+    timeout: i64,
+    limit: Option<i64>,
+    allowed_updates: Option<Vec<String>>,
+    buffer: VecDeque<Update>,
+}
+
+impl Bot {
+    /// Long polling for updates, waiting up to 30 seconds a request.
+    pub fn poller(&self) -> Poller {
+        Poller {
+            bot: self.clone(),
+            offset: None,
+            timeout: 30,
+            limit: None,
+            allowed_updates: None,
+            buffer: VecDeque::new(),
+        }
+    }
+}
+
+impl Poller {
+    /// How long each request waits for updates, in seconds.
+    pub fn timeout(mut self, seconds: i64) -> Self {
+        self.timeout = seconds;
+        self
+    }
+
+    /// At most this many updates a request, from 1 to 100.
+    pub fn limit(mut self, limit: i64) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// Only these kinds of update, such as `["message", "callback_query"]`.
+    /// Empty asks for every kind but `chat_member`, `message_reaction` and
+    /// `message_reaction_count`, which bots get only when they ask.
+    pub fn allowed_updates<S: Into<String>>(mut self, kinds: impl IntoIterator<Item = S>) -> Self {
+        self.allowed_updates = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Starts from this update id; earlier ones are dropped.
+    pub fn offset(mut self, offset: i64) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+
+    /// The id that the next request starts from.
+    pub fn next_offset(&self) -> Option<i64> {
+        self.offset
+    }
+
+    /// The next update, waiting for one. An error is from fetching; the
+    /// next call tries again.
+    pub async fn next(&mut self) -> Result<Update, Error> {
+        loop {
+            if let Some(update) = self.buffer.pop_front() {
+                return Ok(update);
+            }
+            let mut request = self.bot.get_updates().timeout(self.timeout);
+            if let Some(offset) = self.offset {
+                request = request.offset(offset);
+            }
+            if let Some(limit) = self.limit {
+                request = request.limit(limit);
+            }
+            if let Some(kinds) = &self.allowed_updates {
+                request = request.allowed_updates(kinds.clone());
+            }
+            for update in request.await? {
+                self.offset = Some(update.update_id + 1);
+                self.buffer.push_back(update);
+            }
+        }
+    }
+}
