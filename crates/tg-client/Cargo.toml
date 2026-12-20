@@ -1,0 +1,26 @@
+[package]
+name = "tg-client"
+description = "An async Telegram client: connections, requests, flood waits and data-centre migration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# MTProto over HTTPS, for networks that let nothing else out.
+http = ["dep:reqwest"]
+
+[dependencies]
+tg-tl.workspace = true
+tg-crypto.workspace = true
+tg-mtproto.workspace = true
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+
+[[example]]
+name = "get_config"
+required-features = ["http"]

@@ -1,0 +1,32 @@
+//! An async Telegram client.
+//!
+//! [`Client`] owns a connection to one data centre and runs requests on it:
+//!
+//! ```no_run
+//! # async fn example() -> Result<(), tg_client::Error> {
+//! use tg_client::{Client, Config, SessionData};
+//! use tg_tl::functions;
+//!
+//! let config = Config::new(12345, "api hash");
+//! let client = Client::connect(config, SessionData::default()).await?;
+//! let config = client.invoke(&functions::help::GetConfig {}).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! It creates an authorization key when the session has none, tells the
+//! server which application it is, waits out short flood waits, and follows
+//! the server to another data centre when told to.
+//!
+//! There is no login, no update handling and no file transfer yet.
+
+mod client;
+pub mod connection;
+pub mod dc;
+mod errors;
+mod sender;
+mod session;
+
+pub use client::{Client, Config, TransportKind, Update};
+pub use errors::{Error, RpcError};
+pub use session::SessionData;

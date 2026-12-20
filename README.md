@@ -4,8 +4,8 @@ A Telegram library in Rust. The goal is one library for the three ways of
 talking to Telegram: raw MTProto, the client API for user accounts, and the
 Bot API, with feature parity with [Kurigram](https://github.com/kurigram-org/kurigram).
 
-It is at an early stage. The protocol foundation is here, and there is no
-client yet.
+It is at an early stage. The protocol foundation is here, and a client that
+connects and runs raw API requests. There is no login yet.
 
 ## What works
 
@@ -16,19 +16,32 @@ client yet.
 | `tg-tl` | The generated API (layer 237: 2,702 structs, 689 enums, 913 functions) and the serialization traits |
 | `tg-crypto` | AES-256-IGE, MTProto 2.0 message encryption, `RSA_PAD`, `pq` factorization, Diffie-Hellman checks |
 | `tg-mtproto` | Transports (abridged, intermediate, full), the key exchange, the encrypted message envelope, and the session state machine (containers, acknowledgements, RPC results and errors, gzip, salt and bad-message recovery) |
+| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, and saves and loads the session |
 
 Everything below the client is free of IO: it turns bytes into bytes, so the
 same code can serve a blocking socket, an async runtime or a test.
 
+```rust
+use tg_client::{Client, Config, SessionData};
+use tg_tl::functions;
+
+let session = SessionData::load("my.session")?;
+let client = Client::connect(Config::new(api_id, api_hash), session).await?;
+client.session().await.save("my.session")?;
+
+let config = client.invoke(&functions::help::GetConfig {}).await?;
+```
+
+A session file holds the account's keys. Keep it as you would a password.
+
 ## What is next
 
-1. The rest of the session layer: the time window on message ids, answers to
-   the server's state requests, keep-alive pings, gzip for large requests.
-2. An async client: connections per data centre, `invokeWithLayer` and
-   `initConnection`, migration between data centres, flood waits.
-3. Login for users and bots, 2FA (SRP), session storage.
-4. Updates with gap recovery, files, then the high-level methods and types.
-5. The Bot API surface, over MTProto and over HTTPS.
+1. Login for users and bots, and 2FA (SRP).
+2. The rest of the session layer: the time window on message ids, answers to
+   the server's state requests, gzip for large requests.
+3. Updates with gap recovery, files, then the high-level methods and types.
+4. The Bot API surface, over MTProto and over HTTPS.
+5. More ways to connect: the obfuscated and padded transports, proxies.
 
 ## Building and testing
 
@@ -37,16 +50,23 @@ cargo test --workspace
 ```
 
 The tests need no network. The key exchange is tested against a server
-written in the test itself, with its own RSA key and Diffie-Hellman prime.
+written in the test itself, with its own RSA key and Diffie-Hellman prime,
+and the client against a fake data centre on loopback.
 
-To try the key exchange and a few encrypted requests against Telegram's test
-server, which needs no account:
+To try the client against Telegram's test servers, which needs no account:
 
 ```sh
-cargo run -p tg-mtproto --example handshake
+TG_API_ID=12345 cargo run -p tg-client --example get_config --features http
 ```
 
-Add `-- --https` on a network that only lets HTTPS out.
+That connects over HTTPS, which also works on a network that lets nothing
+else out. Add `-- --tcp` for a TCP connection and `-- --prod` for the
+production servers. Without a real `TG_API_ID` from <https://my.telegram.org>
+the server answers every request with `CONNECTION_API_ID_INVALID`, which
+still shows that the connection and the encrypted session work.
+
+`cargo run -p tg-mtproto --example handshake` does the key exchange alone,
+over a blocking socket.
 
 ## Schemas
 

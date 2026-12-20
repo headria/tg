@@ -14,6 +14,7 @@ tg-tl-gen = { path = "crates/tg-tl-gen" }
 tg-tl = { path = "crates/tg-tl" }
 tg-crypto = { path = "crates/tg-crypto" }
 tg-mtproto = { path = "crates/tg-mtproto" }
+tg-client = { path = "crates/tg-client" }
 
 [profile.dev.package.num-bigint]
 opt-level = 3

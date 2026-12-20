@@ -140,6 +140,10 @@ struct Pending {
     request: RequestId,
     body: Vec<u8>,
     resends: u8,
+    /// The message id and sequence number that it was last sent with. A
+    /// message that is sent again over a new connection keeps them, so that
+    /// the server can tell that it is the same message.
+    sent_as: Option<(i64, i32)>,
 }
 
 /// The state of one session. See [the module](self).
@@ -208,6 +212,7 @@ impl Mtp {
             request,
             body,
             resends: 0,
+            sent_as: None,
         });
         request
     }
@@ -252,10 +257,13 @@ impl Mtp {
             if !fits {
                 break;
             }
-            let pending = self.queue.pop_front().expect("the queue has a front");
+            let mut pending = self.queue.pop_front().expect("the queue has a front");
             size += pending.body.len();
-            let msg_id = self.session.msg_ids().generate();
-            let seq_no = self.session.next_seq_no(true);
+            let (msg_id, seq_no) = match pending.sent_as {
+                Some(sent_as) => sent_as,
+                None => (self.session.msg_ids().generate(), self.session.next_seq_no(true)),
+            };
+            pending.sent_as = Some((msg_id, seq_no));
             messages.push((msg_id, seq_no, pending.body.clone()));
             request_ids.push(msg_id);
             self.sent.insert(msg_id, pending);
@@ -280,6 +288,19 @@ impl Mtp {
         let seq_no = self.session.next_seq_no(false);
         self.containers.insert(container_id, request_ids);
         Some(self.session.encrypt_as(container_id, seq_no, &container))
+    }
+
+    /// Prepares for a new connection: every request that was sent and has no
+    /// answer goes back to the front of the queue, to be sent again as the
+    /// same message. The server answers a message that it already ran with
+    /// the same answer, and doesn't run it twice.
+    pub fn reset_connection(&mut self) {
+        self.containers.clear();
+        let mut unanswered: Vec<(i64, Pending)> = self.sent.drain().collect();
+        unanswered.sort_by_key(|(msg_id, _)| *msg_id);
+        for (_, pending) in unanswered.into_iter().rev() {
+            self.queue.push_front(pending);
+        }
     }
 
     /// Decrypts a packet from the server and returns what it held.
@@ -450,6 +471,8 @@ impl Mtp {
                     continue;
                 }
                 pending.resends += 1;
+                // The server refused that message, so the next try is a new one.
+                pending.sent_as = None;
                 self.queue.push_front(pending);
             }
         }

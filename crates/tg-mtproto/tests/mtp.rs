@@ -390,3 +390,31 @@ fn malformed_packets_are_errors() {
     let (_, packet) = server.packet(&[1, 2, 3, 4]);
     assert!(matches!(other.process(&packet), Err(tg_mtproto::mtp::Error::Session(_))));
 }
+
+#[test]
+fn a_new_connection_sends_unanswered_requests_again_as_the_same_messages() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+    let first = mtp.enqueue(vec![1, 0, 0, 0]);
+    let second = mtp.enqueue(vec![2, 0, 0, 0]);
+    let sent = open(&mtp.poll_outgoing().unwrap());
+
+    // The first is answered, and then the connection is lost.
+    let (_, packet) = server.packet(&rpc_result(sent[0].msg_id, &RESULT));
+    assert_eq!(mtp.process(&packet).unwrap(), [Event::Response { request: first, result: Ok(RESULT.to_vec()) }]);
+    mtp.reset_connection();
+    let third = mtp.enqueue(vec![3, 0, 0, 0]);
+
+    let again = open(&mtp.poll_outgoing().unwrap());
+    let requests: Vec<&Sent> = again.iter().filter(|m| m.seq_no % 2 == 1).collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body, [2, 0, 0, 0]);
+    assert_eq!((requests[0].msg_id, requests[0].seq_no), (sent[1].msg_id, sent[1].seq_no), "the same message");
+    assert_eq!(requests[1].body, [3, 0, 0, 0]);
+    assert!(requests[1].msg_id > sent[1].msg_id);
+
+    let (_, packet) = server.packet(&rpc_result(sent[1].msg_id, &RESULT));
+    assert_eq!(mtp.process(&packet).unwrap(), [Event::Response { request: second, result: Ok(RESULT.to_vec()) }]);
+    assert_eq!(mtp.pending_requests(), 1);
+    let _ = third;
+}

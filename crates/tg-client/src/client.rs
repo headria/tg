@@ -1,0 +1,348 @@
+//! The client: a session's connection, and requests on it.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{mpsc, Mutex};
+use tokio::time::{sleep, timeout};
+
+use tg_crypto::AuthKey;
+use tg_mtproto::mtp::Mtp;
+use tg_mtproto::{authentication, plain, MsgIdGenerator};
+use tg_tl::{functions, Deserializable, RemoteCall, Serializable};
+
+use crate::connection::{Connection, Connector};
+pub use crate::connection::TransportKind;
+use crate::sender::{self, SenderHandle};
+use crate::{dc, Error, SessionData};
+
+/// How many times one request is sent before its error is returned, counting
+/// the tries that flood waits, data centre changes and lost connections cost.
+const MAX_ATTEMPTS: usize = 5;
+/// How many updates wait to be read before new ones are dropped.
+const UPDATE_QUEUE: usize = 4096;
+
+/// What a [`Client`] needs to know to connect.
+#[derive(Clone)]
+pub struct Config {
+    /// The application's id, from <https://my.telegram.org>.
+    pub api_id: i32,
+    /// The application's hash, from the same place. Login needs it.
+    pub api_hash: String,
+    /// What the account's list of devices shows for this client.
+    pub device_model: String,
+    pub system_version: String,
+    pub app_version: String,
+    pub system_lang_code: String,
+    pub lang_pack: String,
+    pub lang_code: String,
+    /// Whether to use Telegram's test servers, which hold separate accounts.
+    pub test_mode: bool,
+    /// The data centre that a new session starts on. A session that has
+    /// connected before goes back to where it was.
+    pub dc_id: i32,
+    pub transport: TransportKind,
+    /// A request that the server asks to make again after a wait no longer
+    /// than this is made again after the wait. Longer waits are returned as errors.
+    pub flood_sleep_threshold: Duration,
+    /// How long a connection may take to open, and each step of the key exchange.
+    pub connect_timeout: Duration,
+    /// How often a TCP connection is checked with a ping. A connection
+    /// whose ping has no answer by the next one is opened again.
+    pub ping_interval: Duration,
+    /// TCP addresses to use in place of the built-in ones, by data centre.
+    pub dc_addresses: HashMap<i32, SocketAddr>,
+}
+
+impl Config {
+    pub fn new(api_id: i32, api_hash: impl Into<String>) -> Self {
+        Self {
+            api_id,
+            api_hash: api_hash.into(),
+            device_model: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            system_version: std::env::consts::OS.to_owned(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            system_lang_code: "en".to_owned(),
+            lang_pack: String::new(),
+            lang_code: "en".to_owned(),
+            test_mode: false,
+            dc_id: dc::DEFAULT_DC,
+            transport: TransportKind::default(),
+            flood_sleep_threshold: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(15),
+            ping_interval: Duration::from_secs(60),
+            dc_addresses: HashMap::new(),
+        }
+    }
+
+    /// The start of `invokeWithLayer(initConnection(query))`: everything
+    /// before the query, which is the last field of both.
+    fn init_prefix(&self) -> Arc<[u8]> {
+        /// Stands where the query goes, and writes nothing.
+        struct NoQuery;
+        impl Serializable for NoQuery {
+            fn serialize(&self, _: &mut Vec<u8>) {}
+        }
+
+        functions::InvokeWithLayer {
+            layer: tg_tl::LAYER,
+            query: functions::InitConnection {
+                api_id: self.api_id,
+                device_model: self.device_model.clone(),
+                system_version: self.system_version.clone(),
+                app_version: self.app_version.clone(),
+                system_lang_code: self.system_lang_code.clone(),
+                lang_pack: self.lang_pack.clone(),
+                lang_code: self.lang_code.clone(),
+                proxy: None,
+                params: None,
+                query: NoQuery,
+            },
+        }
+        .to_bytes()
+        .into()
+    }
+}
+
+impl fmt::Debug for Config {
+    /// Leaves the application's hash out.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("api_id", &self.api_id)
+            .field("device_model", &self.device_model)
+            .field("system_version", &self.system_version)
+            .field("app_version", &self.app_version)
+            .field("system_lang_code", &self.system_lang_code)
+            .field("lang_pack", &self.lang_pack)
+            .field("lang_code", &self.lang_code)
+            .field("test_mode", &self.test_mode)
+            .field("dc_id", &self.dc_id)
+            .field("transport", &self.transport)
+            .field("flood_sleep_threshold", &self.flood_sleep_threshold)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("ping_interval", &self.ping_interval)
+            .field("dc_addresses", &self.dc_addresses)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Something that the server sent without being asked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    /// Updates, as the server sent them. They may have gaps: nothing fills
+    /// those in yet.
+    Updates(Box<tg_tl::enums::Updates>),
+    /// The server started a new session, and may have dropped updates that
+    /// it had queued for the old one.
+    NewSession,
+}
+
+/// A connection to Telegram as one session.
+///
+/// Cloning is cheap, and every clone uses the same connection. Requests can
+/// be made from many tasks at once. The connection closes when the last
+/// clone is dropped.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    config: Config,
+    connector: Connector,
+    init_prefix: Arc<[u8]>,
+    state: Mutex<State>,
+    updates_tx: mpsc::Sender<Update>,
+    updates_rx: Mutex<mpsc::Receiver<Update>>,
+}
+
+struct State {
+    session: SessionData,
+    /// The data centre that requests go to.
+    dc_id: i32,
+    sender: Option<SenderHandle>,
+}
+
+impl Client {
+    /// Connects to the session's data centre, or to the configuration's for
+    /// a new session, and creates an authorization key if there is none.
+    ///
+    /// Save [`session`](Self::session) afterwards to come back as the same session.
+    pub async fn connect(config: Config, mut session: SessionData) -> Result<Self, Error> {
+        if session.auth_keys.is_empty() {
+            session.test_mode = config.test_mode;
+        } else if session.test_mode != config.test_mode {
+            return Err(Error::SessionModeMismatch);
+        }
+        let connector = Connector::new(
+            config.transport,
+            config.test_mode,
+            config.connect_timeout,
+            config.dc_addresses.clone(),
+        )?;
+        let dc_id = session.dc_id.unwrap_or(config.dc_id);
+        session.dc_id = Some(dc_id);
+        let (updates_tx, updates_rx) = mpsc::channel(UPDATE_QUEUE);
+        let client = Self {
+            inner: Arc::new(Inner {
+                init_prefix: config.init_prefix(),
+                config,
+                connector,
+                state: Mutex::new(State {
+                    session,
+                    dc_id,
+                    sender: None,
+                }),
+                updates_tx,
+                updates_rx: Mutex::new(updates_rx),
+            }),
+        };
+        client.sender().await?;
+        Ok(client)
+    }
+
+    /// Runs a request and returns its result.
+    ///
+    /// A short flood wait is waited out, and a request that the server sends
+    /// to another data centre is made again there. See [`Config::flood_sleep_threshold`].
+    pub async fn invoke<R: RemoteCall>(&self, request: &R) -> Result<R::Return, Error> {
+        let result = self.invoke_serialized(request.to_bytes()).await?;
+        Ok(R::Return::from_bytes(&result)?)
+    }
+
+    /// [`invoke`](Self::invoke) for a request that is already serialized.
+    /// Returns the serialized result.
+    pub async fn invoke_serialized(&self, body: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let (sender, dc_id) = self.sender().await?;
+            let error = match sender.invoke(body.clone(), true).await {
+                Ok(result) => return Ok(result),
+                Err(error) => error,
+            };
+            if attempt == MAX_ATTEMPTS {
+                return Err(error);
+            }
+            match &error {
+                Error::Rpc(rpc) => {
+                    if let Some(wait) = rpc.wait().filter(|wait| *wait <= self.inner.config.flood_sleep_threshold) {
+                        sleep(wait).await;
+                    } else if let Some(to) = rpc.migrate_to() {
+                        self.migrate(dc_id, to).await?;
+                    } else if !rpc.is("CONNECTION_NOT_INITED") {
+                        return Err(error);
+                    }
+                }
+                _ => return Err(error),
+            }
+        }
+    }
+
+    /// Waits for the next update. Returns `None` once the client is gone.
+    ///
+    /// Updates that nobody reads are dropped once a few thousand are waiting.
+    pub async fn next_update(&self) -> Option<Update> {
+        self.inner.updates_rx.lock().await.recv().await
+    }
+
+    /// The data centre that requests go to.
+    pub async fn dc_id(&self) -> i32 {
+        self.inner.state.lock().await.dc_id
+    }
+
+    /// The session as it is now, to save. It changes when a key is created
+    /// and when the session moves to another data centre.
+    pub async fn session(&self) -> SessionData {
+        self.inner.state.lock().await.session.clone()
+    }
+
+    /// Closes the connection. The next request opens it again.
+    pub async fn disconnect(&self) {
+        self.inner.state.lock().await.sender = None;
+    }
+
+    /// The task that holds the connection to the current data centre,
+    /// started if there is none or the last one gave up.
+    async fn sender(&self) -> Result<(SenderHandle, i32), Error> {
+        let mut state = self.inner.state.lock().await;
+        let dc_id = state.dc_id;
+        if let Some(sender) = state.sender.as_ref().filter(|sender| !sender.is_closed()) {
+            return Ok((sender.clone(), dc_id));
+        }
+        let sender = self.open(&mut state, dc_id).await?;
+        state.sender = Some(sender.clone());
+        Ok((sender, dc_id))
+    }
+
+    /// Moves the session from one data centre to another, unless another
+    /// task already moved it.
+    async fn migrate(&self, from: i32, to: i32) -> Result<(), Error> {
+        let mut state = self.inner.state.lock().await;
+        if state.dc_id != from {
+            return Ok(());
+        }
+        let sender = self.open(&mut state, to).await?;
+        state.dc_id = to;
+        state.session.dc_id = Some(to);
+        state.sender = Some(sender);
+        Ok(())
+    }
+
+    /// Connects to a data centre, with the session's key for it or a new one.
+    async fn open(&self, state: &mut State, dc_id: i32) -> Result<SenderHandle, Error> {
+        let inner = &self.inner;
+        let mut conn = inner.connector.connect(dc_id).await?;
+        let mtp = match state.session.auth_keys.get(&dc_id) {
+            // The salt and the clock's offset are not kept. The server
+            // corrects both on the first message, which is then sent again.
+            Some(key) => Mtp::new(AuthKey::from_bytes(*key), 0, 0),
+            None => {
+                let dc = dc::key_exchange_dc(dc_id, inner.config.test_mode);
+                let finished = create_auth_key(&mut conn, dc, inner.config.connect_timeout).await?;
+                state.session.auth_keys.insert(dc_id, finished.auth_key.to_bytes());
+                Mtp::new(finished.auth_key, finished.first_salt, finished.time_offset)
+            }
+        };
+        Ok(sender::spawn(
+            dc_id,
+            inner.connector.clone(),
+            conn,
+            mtp,
+            inner.config.ping_interval,
+            inner.init_prefix.clone(),
+            inner.updates_tx.clone(),
+        ))
+    }
+}
+
+/// Runs the key exchange on a new connection.
+async fn create_auth_key(conn: &mut Connection, dc: i32, step_timeout: Duration) -> Result<authentication::Finished, Error> {
+    async fn exchange(conn: &mut Connection, msg_ids: &mut MsgIdGenerator, request: &[u8], step_timeout: Duration) -> Result<Vec<u8>, Error> {
+        conn.send(&plain::pack(msg_ids.generate(), request)).await?;
+        let response = timeout(step_timeout, conn.recv())
+            .await
+            .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "the key exchange timed out")))??;
+        Ok(plain::unpack(&response)?.to_vec())
+    }
+    /// The steps factorize a number and raise large numbers to large powers,
+    /// which takes long enough to keep off the tasks that serve connections.
+    async fn compute<T: Send + 'static>(work: impl FnOnce() -> Result<T, authentication::Error> + Send + 'static) -> Result<T, Error> {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(result) => Ok(result?),
+            Err(panic) => std::panic::resume_unwind(panic.into_panic()),
+        }
+    }
+
+    let mut msg_ids = MsgIdGenerator::new(0);
+    let (request, state) = authentication::step1();
+    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
+    let (request, state) = compute(move || authentication::step2(state, &response, dc)).await?;
+    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
+    let (request, state) = compute(move || authentication::step3(state, &response)).await?;
+    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
+    Ok(authentication::finish(state, &response)?)
+}
