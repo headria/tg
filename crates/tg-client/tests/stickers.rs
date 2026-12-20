@@ -132,8 +132,27 @@ async fn fake() -> FakeDc {
             || call.is::<functions::stickers::ChangeStickerPosition>()
             || call.is::<functions::stickers::ReplaceSticker>()
             || call.is::<functions::stickers::RenameStickerSet>()
+            || call.is::<functions::stickers::ChangeSticker>()
+            || call.is::<functions::stickers::SetStickerSetThumb>()
         {
             result(whole("mine_by_bot", vec![sticker(7, "🙂")]))
+        } else if call.is::<functions::stickers::SuggestShortName>() {
+            let request = functions::stickers::SuggestShortName::from_bytes(query).unwrap();
+            result(enums::stickers::SuggestedShortName::from(
+                types::stickers::SuggestedShortName {
+                    short_name: format!("{}_by_me", request.title.to_lowercase()),
+                },
+            ))
+        } else if call.is::<functions::messages::GetMyStickers>() {
+            result(enums::messages::MyStickers::from(types::messages::MyStickers {
+                count: 1,
+                sets: vec![types::StickerSetNoCovered {
+                    set: set("mine_by_bot", false, true),
+                }
+                .into()],
+            }))
+        } else if call.is::<functions::messages::ReorderStickerSets>() {
+            result(true)
         } else if call.is::<functions::messages::GetFavedStickers>() {
             result(enums::messages::FavedStickers::from(types::messages::FavedStickers {
                 hash: 1,
@@ -414,4 +433,76 @@ async fn favorite_recent_and_found_stickers() {
 
     let emoji = client.custom_emoji(&[8, 9]).await.unwrap();
     assert_eq!(ids(&emoji), [8, 9]);
+}
+
+#[tokio::test]
+async fn own_sets_are_edited_and_ordered() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let set = client.get_sticker_set("Animals").await.unwrap();
+    let cat = &set.stickers[0];
+
+    client
+        .edit_sticker(cat, Some("😺🐱"), Some("cat, kitty"))
+        .await
+        .unwrap();
+    client.edit_sticker(cat, None, None).await.unwrap();
+    let edits = requests::<functions::stickers::ChangeSticker>(&dc);
+    assert_eq!(edits[0].sticker, cat.input_document());
+    assert_eq!(
+        (
+            edits[0].emoji.as_deref(),
+            edits[0].keywords.as_deref(),
+            &edits[0].mask_coords
+        ),
+        (Some("😺🐱"), Some("cat, kitty"), &None)
+    );
+    assert_eq!((edits[1].emoji.as_deref(), edits[1].keywords.as_deref()), (None, None));
+
+    let changed = client.set_sticker_set_thumb("mine_by_bot", Some(cat)).await.unwrap();
+    assert_eq!(changed.short_name, "mine_by_bot");
+    client.set_sticker_set_thumb("mine_by_bot", None).await.unwrap();
+    client.set_emoji_set_thumb("mine_by_bot", Some(77)).await.unwrap();
+    client.set_emoji_set_thumb("mine_by_bot", None).await.unwrap();
+    let thumbs = requests::<functions::stickers::SetStickerSetThumb>(&dc);
+    assert_eq!(short_name(&thumbs[0].stickerset), "mine_by_bot");
+    assert_eq!(
+        thumbs
+            .iter()
+            .map(|thumb| (thumb.thumb.clone(), thumb.thumb_document_id))
+            .collect::<Vec<_>>(),
+        [
+            (Some(cat.input_document()), None),
+            (None, None),
+            (None, Some(77)),
+            (None, Some(0)),
+        ]
+    );
+
+    assert_eq!(client.suggest_sticker_set_name("Cats").await.unwrap(), "cats_by_me");
+    let mine = client.my_sticker_sets().await.unwrap();
+    assert_eq!(
+        mine.iter().map(|set| set.short_name.as_str()).collect::<Vec<_>>(),
+        ["mine_by_bot"]
+    );
+    let asked = &requests::<functions::messages::GetMyStickers>(&dc)[0];
+    assert_eq!((asked.offset_id, asked.limit), (0, 100));
+
+    client
+        .reorder_sticker_sets(StickerSetKind::Stickers, &[3, 1])
+        .await
+        .unwrap();
+    client.reorder_sticker_sets(StickerSetKind::Masks, &[2]).await.unwrap();
+    client.reorder_sticker_sets(StickerSetKind::Emoji, &[]).await.unwrap();
+    assert_eq!(
+        requests::<functions::messages::ReorderStickerSets>(&dc)
+            .iter()
+            .map(|request| (request.masks, request.emojis, request.order.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (false, false, vec![3, 1]),
+            (true, false, vec![2]),
+            (false, true, vec![])
+        ]
+    );
 }

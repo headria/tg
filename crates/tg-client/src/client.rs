@@ -39,6 +39,7 @@ mod message_extras;
 mod message_tools;
 mod messages;
 mod notifications;
+mod payment_forms;
 mod payments;
 mod polls;
 mod privacy;
@@ -53,7 +54,7 @@ pub use account::{PasswordSet, QrLogin, Session};
 pub use app_config::Json;
 pub use auth::{LoginToken, PasswordToken, SignInError, SignUpToken, TermsOfService};
 pub use boosts::{BoostIter, BoostStatus, MyBoost};
-pub use bots::{CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
+pub use bots::{BotInfo, CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
 pub use business_settings::{
     AwayMessage, AwaySchedule, BusinessChatLink, BusinessIntro, BusinessLocation, BusinessProfile, ConnectedBot,
     GreetingMessage, QuickReply, Recipients, ResolvedChatLink, Timezone, WorkHours, MINUTES_PER_WEEK,
@@ -76,6 +77,7 @@ pub use message_extras::{MessageEffect, PostSearchLimits, SavedGif};
 pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
 pub use messages::{InputMessage, Message, MessageIter};
 pub use notifications::{NotifyScope, NotifySettings, Sound, TopPeerCategory, TopPeers};
+pub use payment_forms::{GiftCode, PaymentCredentials, PaymentForm, PaymentReceipt, PaymentResult, ValidatedOrderInfo};
 pub use payments::{
     Gift, GiftOptions, GiftRef, InvoiceRef, NewInvoice, OrderInfo, SavedGift, SavedGiftIter, ShippingAddress,
     ShippingOption, StarsAmount, StarsTransaction, TransactionIter, TransactionPeer, UniqueGift, STARS,

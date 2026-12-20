@@ -159,6 +159,19 @@ fn by_name(name: &str) -> enums::InputStickerSet {
     .into()
 }
 
+fn covered_sets(sets: &[enums::StickerSetCovered]) -> Vec<StickerSet> {
+    sets.iter()
+        .map(|covered| {
+            StickerSet::from_raw(match covered {
+                enums::StickerSetCovered::StickerSetCovered(covered) => &covered.set,
+                enums::StickerSetCovered::StickerSetMultiCovered(covered) => &covered.set,
+                enums::StickerSetCovered::StickerSetFullCovered(covered) => &covered.set,
+                enums::StickerSetCovered::StickerSetNoCovered(covered) => &covered.set,
+            })
+        })
+        .collect()
+}
+
 fn whole_set(answer: enums::messages::StickerSet) -> Result<StickerSet, Error> {
     let enums::messages::StickerSet::StickerSet(answer) = answer else {
         return Err(Error::Unexpected(
@@ -455,17 +468,76 @@ impl Client {
             enums::messages::FoundStickerSets::FoundStickerSets(found) => found.sets,
             enums::messages::FoundStickerSets::NotModified => Vec::new(),
         };
-        Ok(sets
-            .iter()
-            .map(|covered| {
-                StickerSet::from_raw(match covered {
-                    enums::StickerSetCovered::StickerSetCovered(covered) => &covered.set,
-                    enums::StickerSetCovered::StickerSetMultiCovered(covered) => &covered.set,
-                    enums::StickerSetCovered::StickerSetFullCovered(covered) => &covered.set,
-                    enums::StickerSetCovered::StickerSetNoCovered(covered) => &covered.set,
-                })
-            })
-            .collect())
+        Ok(covered_sets(&sets))
+    }
+
+    /// Changes a sticker in a set this account made: its emoji (one or
+    /// more, together), its search words (comma-separated), or both.
+    pub async fn edit_sticker(
+        &self,
+        sticker: &Sticker,
+        emoji: Option<&str>,
+        keywords: Option<&str>,
+    ) -> Result<StickerSet, Error> {
+        let request = functions::stickers::ChangeSticker {
+            sticker: sticker.input_document(),
+            emoji: emoji.map(str::to_owned),
+            mask_coords: None,
+            keywords: keywords.map(str::to_owned),
+        };
+        whole_set(self.invoke(&request).await?)
+    }
+
+    /// Sets a sticker set's thumbnail to one of its stickers, or back to
+    /// its first.
+    pub async fn set_sticker_set_thumb(&self, name: &str, thumb: Option<&Sticker>) -> Result<StickerSet, Error> {
+        let request = functions::stickers::SetStickerSetThumb {
+            stickerset: by_name(name),
+            thumb: thumb.map(Sticker::input_document),
+            thumb_document_id: None,
+        };
+        whole_set(self.invoke(&request).await?)
+    }
+
+    /// Sets a custom emoji set's thumbnail to one of its emoji, by document
+    /// id, or back to its first.
+    pub async fn set_emoji_set_thumb(&self, name: &str, emoji_id: Option<i64>) -> Result<StickerSet, Error> {
+        let request = functions::stickers::SetStickerSetThumb {
+            stickerset: by_name(name),
+            thumb: None,
+            // 0 takes the thumbnail away.
+            thumb_document_id: Some(emoji_id.unwrap_or(0)),
+        };
+        whole_set(self.invoke(&request).await?)
+    }
+
+    /// A free name for a new sticker set, from its title.
+    pub async fn suggest_sticker_set_name(&self, title: &str) -> Result<String, Error> {
+        let request = functions::stickers::SuggestShortName {
+            title: title.to_owned(),
+        };
+        let enums::stickers::SuggestedShortName::SuggestedShortName(suggested) = self.invoke(&request).await?;
+        Ok(suggested.short_name)
+    }
+
+    /// The sticker sets this account made, a hundred at most.
+    pub async fn my_sticker_sets(&self) -> Result<Vec<StickerSet>, Error> {
+        let request = functions::messages::GetMyStickers {
+            offset_id: 0,
+            limit: 100,
+        };
+        let enums::messages::MyStickers::MyStickers(mine) = self.invoke(&request).await?;
+        Ok(covered_sets(&mine.sets))
+    }
+
+    /// Puts the installed sets of a kind in this order, by id.
+    pub async fn reorder_sticker_sets(&self, kind: StickerSetKind, order: &[i64]) -> Result<(), Error> {
+        let request = functions::messages::ReorderStickerSets {
+            masks: kind == StickerSetKind::Masks,
+            emojis: kind == StickerSetKind::Emoji,
+            order: order.to_vec(),
+        };
+        self.invoke(&request).await.map(drop)
     }
 
     /// Custom emoji by their document ids, as message entities and emoji

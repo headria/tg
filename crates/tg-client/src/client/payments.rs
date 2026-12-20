@@ -722,14 +722,7 @@ impl Client {
     /// Pays an invoice in Stars: one in a message, or by the slug of its
     /// t.me/$… link. Returns what the payment changed.
     pub async fn pay_with_stars(&self, invoice: InvoiceRef) -> Result<enums::Updates, Error> {
-        let invoice = match invoice {
-            InvoiceRef::Message(chat, msg_id) => types::InputInvoiceMessage {
-                peer: self.input_peer(chat).await?,
-                msg_id,
-            }
-            .into(),
-            InvoiceRef::Slug(slug) => types::InputInvoiceSlug { slug }.into(),
-        };
+        let invoice = self.input_invoice(invoice).await?;
         self.pay_stars_invoice(invoice).await
     }
 

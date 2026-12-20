@@ -573,16 +573,78 @@ impl Client {
         about: Option<&str>,
         description: Option<&str>,
     ) -> Result<(), Error> {
+        self.update_bot_info(None, lang_code, name, about, description).await
+    }
+
+    /// The same, from a user, for a bot it owns.
+    pub async fn set_owned_bot_info(
+        &self,
+        bot: PeerId,
+        lang_code: &str,
+        name: Option<&str>,
+        about: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<(), Error> {
+        self.update_bot_info(Some(bot), lang_code, name, about, description)
+            .await
+    }
+
+    async fn update_bot_info(
+        &self,
+        bot: Option<PeerId>,
+        lang_code: &str,
+        name: Option<&str>,
+        about: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<(), Error> {
+        let bot = match bot {
+            Some(bot) => Some(self.input_user(bot).await?),
+            None => None,
+        };
         let request = functions::bots::SetBotInfo {
-            bot: None,
+            bot,
             lang_code: lang_code.to_owned(),
             name: name.map(str::to_owned),
             about: about.map(str::to_owned),
             description: description.map(str::to_owned),
         };
-        self.invoke(&request).await?;
-        Ok(())
+        self.invoke(&request).await.map(drop)
     }
+
+    /// A bot's name, "about" text and description for a language, or for
+    /// every language with "": this bot's own, or with `bot`, one this
+    /// user owns.
+    pub async fn bot_info(&self, bot: Option<PeerId>, lang_code: &str) -> Result<BotInfo, Error> {
+        let bot = match bot {
+            Some(bot) => Some(self.input_user(bot).await?),
+            None => None,
+        };
+        let request = functions::bots::GetBotInfo {
+            bot,
+            lang_code: lang_code.to_owned(),
+        };
+        let enums::bots::BotInfo::BotInfo(info) = self.invoke(&request).await?;
+        Ok(BotInfo {
+            name: info.name,
+            about: info.about,
+            description: info.description,
+        })
+    }
+
+    /// The bots this user owns.
+    pub async fn owned_bots(&self) -> Result<Vec<enums::User>, Error> {
+        self.invoke(&functions::bots::GetAdminedBots {}).await
+    }
+}
+
+/// A bot's texts for one language. See [`Client::bot_info`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotInfo {
+    pub name: String,
+    /// The short text in its profile.
+    pub about: String,
+    /// What an empty chat with it shows.
+    pub description: String,
 }
 
 #[cfg(test)]
