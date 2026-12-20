@@ -19,7 +19,7 @@
 //! # }
 //! ```
 //!
-//! [`FileStorage`] writes one text file; [`SqliteStorage`] (with the
+//! [`FileStorage`] writes one text file; `SqliteStorage` (with the
 //! `sqlite` feature) keeps a database, and writes only the peers that
 //! changed, which suits accounts that know many. Whoever has either can act
 //! as the account: both are created readable by their owner alone.
