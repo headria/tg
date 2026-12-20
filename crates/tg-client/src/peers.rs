@@ -7,6 +7,12 @@
 //! that it is sent. [`PeerCache`] is that store: it takes the users and
 //! chats out of results and updates, and builds the `InputPeer` that a
 //! request needs from a peer's id.
+//!
+//! In a large group, the server may send an author only in part (a "min"
+//! user), without a hash this account can use. Such a peer can still be
+//! named along with a message it is in (`inputPeerUserFromMessage`), so the
+//! cache also remembers the last message that each peer without a hash was
+//! seen in.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -173,6 +179,8 @@ pub struct PeerCache {
     usernames: HashMap<String, PeerId>,
     /// Phone number, digits only, to user.
     phones: HashMap<String, PeerId>,
+    /// Peers without a hash, by the channel and message they were last seen in.
+    seen_in: HashMap<PeerId, (PeerId, i32)>,
 }
 
 fn digits(phone: &str) -> String {
@@ -263,10 +271,118 @@ impl PeerCache {
         if let Some(phone) = &peer.phone {
             self.phones.insert(digits(phone), peer.id);
         }
+        if peer.access_hash.is_some() {
+            self.seen_in.remove(&peer.id);
+        }
         self.peers.insert(peer.id, peer);
     }
 
+    /// The channel and message that a peer without a hash was last seen in.
+    pub fn seen_in(&self, id: PeerId) -> Option<(PeerId, i32)> {
+        self.seen_in.get(&id).copied()
+    }
+
+    /// Takes in a message: the peers it mentions can be named through it
+    /// until their hashes are known.
+    pub fn add_message(&mut self, message: &enums::Message) {
+        let (chat, msg_id, mut mentioned) = match message {
+            enums::Message::Empty(_) => return,
+            enums::Message::Message(message) => {
+                let mut mentioned: Vec<PeerId> = Vec::new();
+                mentioned.extend(message.from_id.as_ref().map(PeerId::from_peer));
+                if let Some(enums::MessageFwdHeader::MessageFwdHeader(header)) = &message.fwd_from {
+                    mentioned.extend(header.from_id.as_ref().map(PeerId::from_peer));
+                }
+                mentioned.extend(message.via_bot_id.map(PeerId::User));
+                for entity in message.entities.iter().flatten() {
+                    if let enums::MessageEntity::MentionName(mention) = entity {
+                        mentioned.push(PeerId::User(mention.user_id));
+                    }
+                }
+                (PeerId::from_peer(&message.peer_id), message.id, mentioned)
+            }
+            enums::Message::Service(message) => {
+                let mentioned = message.from_id.as_ref().map(PeerId::from_peer).into_iter().collect();
+                (PeerId::from_peer(&message.peer_id), message.id, mentioned)
+            }
+        };
+        // Only channels and supergroups send peers in part.
+        if !matches!(chat, PeerId::Channel(_)) {
+            return;
+        }
+        mentioned.retain(|peer| *peer != chat && !matches!(peer, PeerId::Chat(_)));
+        for peer in mentioned {
+            if self.get(peer).is_some_and(|known| known.access_hash.is_some()) {
+                continue;
+            }
+            let entry = self.seen_in.entry(peer).or_insert((chat, msg_id));
+            // The newest message is the likeliest to still be there.
+            if entry.0 != chat || entry.1 < msg_id {
+                *entry = (chat, msg_id);
+            }
+        }
+    }
+
+    /// The peer as a request names it: by its hash when that is known, and
+    /// otherwise through a message that it was seen in.
+    pub fn input_peer(&self, id: PeerId) -> Option<enums::InputPeer> {
+        if let Some(input) = self.get(id).and_then(CachedPeer::input_peer) {
+            return Some(input);
+        }
+        let (peer, msg_id) = self.through_message(id)?;
+        let peer = Box::new(peer);
+        Some(match id {
+            PeerId::User(user_id) => types::InputPeerUserFromMessage { peer, msg_id, user_id }.into(),
+            PeerId::Channel(channel_id) => types::InputPeerChannelFromMessage {
+                peer,
+                msg_id,
+                channel_id,
+            }
+            .into(),
+            PeerId::Chat(_) => return None,
+        })
+    }
+
+    /// The user as a request names it, by hash or through a message.
+    pub fn input_user(&self, id: PeerId) -> Option<enums::InputUser> {
+        if let Some(input) = self.get(id).and_then(CachedPeer::input_user) {
+            return Some(input);
+        }
+        let PeerId::User(user_id) = id else {
+            return None;
+        };
+        let (peer, msg_id) = self.through_message(id)?;
+        Some(types::InputUserFromMessage { peer, msg_id, user_id }.into())
+    }
+
+    /// The channel as a request names it, by hash or through a message.
+    pub fn input_channel(&self, id: PeerId) -> Option<enums::InputChannel> {
+        if let Some(input) = self.get(id).and_then(CachedPeer::input_channel) {
+            return Some(input);
+        }
+        let PeerId::Channel(channel_id) = id else {
+            return None;
+        };
+        let (peer, msg_id) = self.through_message(id)?;
+        Some(
+            types::InputChannelFromMessage {
+                peer,
+                msg_id,
+                channel_id,
+            }
+            .into(),
+        )
+    }
+
+    /// The channel that a peer was last seen in, as requests name it, and
+    /// the message.
+    fn through_message(&self, id: PeerId) -> Option<(enums::InputPeer, i32)> {
+        let (chat, msg_id) = self.seen_in(id)?;
+        Some((self.get(chat)?.input_peer()?, msg_id))
+    }
+
     pub fn remove(&mut self, id: PeerId) -> Option<CachedPeer> {
+        self.seen_in.remove(&id);
         let peer = self.peers.remove(&id)?;
         for username in peer.usernames() {
             self.usernames.remove(&username.to_lowercase());
@@ -380,6 +496,10 @@ impl PeerSink for PeerCache {
 
     fn chat(&mut self, chat: &enums::Chat) {
         self.add_chat(chat);
+    }
+
+    fn message(&mut self, message: &enums::Message) {
+        self.add_message(message);
     }
 }
 
@@ -668,5 +788,168 @@ mod tests {
             };
             assert_eq!(read, expected, "{line}");
         }
+    }
+
+    /// A message in `chat` from `from`, with a mention of `mentioned`.
+    fn message(id: i32, chat: enums::Peer, from: Option<PeerId>, mentioned: Option<i64>) -> enums::Message {
+        use tg_tl::Serializable;
+        let mut bytes = Vec::new();
+        0x7600b9d3u32.serialize(&mut bytes);
+        0u32.serialize(&mut bytes);
+        0u32.serialize(&mut bytes);
+        id.serialize(&mut bytes);
+        chat.serialize(&mut bytes);
+        0i32.serialize(&mut bytes);
+        "hello".serialize(&mut bytes);
+        let mut message = enums::Message::from_bytes(&bytes).unwrap();
+        let enums::Message::Message(inner) = &mut message else {
+            unreachable!()
+        };
+        inner.from_id = from.map(PeerId::to_peer);
+        inner.entities = mentioned.map(|user_id| {
+            vec![types::MessageEntityMentionName {
+                offset: 0,
+                length: 5,
+                user_id,
+            }
+            .into()]
+        });
+        message
+    }
+
+    #[test]
+    fn a_peer_seen_in_part_is_named_through_its_message() {
+        let mut cache = PeerCache::new();
+        let group = PeerId::Channel(50).to_peer();
+        // As a result holds them: the messages, then the users and chats.
+        cache.extend_from(&vec![
+            message(10, group.clone(), Some(PeerId::User(7)), None),
+            message(12, group.clone(), Some(PeerId::User(7)), Some(8)),
+            message(11, group.clone(), Some(PeerId::User(7)), None),
+        ]);
+        cache.add_user(&user(7, 999, true, Some("seven"), None));
+        cache.add_chat(&channel(50, Some(500), false));
+
+        let through = Box::new(enums::InputPeer::from(types::InputPeerChannel {
+            channel_id: 50,
+            access_hash: 500,
+        }));
+        assert_eq!(cache.seen_in(PeerId::User(7)), Some((PeerId::Channel(50), 12)));
+        assert_eq!(
+            cache.input_peer(PeerId::User(7)),
+            Some(
+                types::InputPeerUserFromMessage {
+                    peer: through.clone(),
+                    msg_id: 12,
+                    user_id: 7,
+                }
+                .into()
+            )
+        );
+        assert_eq!(
+            cache.input_user(PeerId::User(8)),
+            Some(
+                types::InputUserFromMessage {
+                    peer: (*through).clone(),
+                    msg_id: 12,
+                    user_id: 8,
+                }
+                .into()
+            )
+        );
+        // Not a channel, so no channel through a message.
+        assert_eq!(cache.input_channel(PeerId::User(7)), None);
+
+        // Seen whole, the user is named by its hash, and its message forgotten.
+        cache.add_user(&user(7, 77, false, Some("seven"), None));
+        assert_eq!(
+            cache.input_peer(PeerId::User(7)),
+            Some(
+                types::InputPeerUser {
+                    user_id: 7,
+                    access_hash: 77
+                }
+                .into()
+            )
+        );
+        assert_eq!(cache.seen_in(PeerId::User(7)), None);
+        // Later messages don't bring it back.
+        cache.add_message(&message(13, group, Some(PeerId::User(7)), None));
+        assert_eq!(cache.seen_in(PeerId::User(7)), None);
+    }
+
+    #[test]
+    fn a_channel_seen_in_part_is_named_through_its_message() {
+        let mut cache = PeerCache::new();
+        cache.add_chat(&channel(50, Some(500), false));
+        cache.add_chat(&channel(60, None, true));
+        cache.add_message(&message(
+            3,
+            PeerId::Channel(50).to_peer(),
+            Some(PeerId::Channel(60)),
+            None,
+        ));
+        let through = enums::InputPeer::from(types::InputPeerChannel {
+            channel_id: 50,
+            access_hash: 500,
+        });
+        assert_eq!(
+            cache.input_channel(PeerId::Channel(60)),
+            Some(
+                types::InputChannelFromMessage {
+                    peer: through.clone(),
+                    msg_id: 3,
+                    channel_id: 60,
+                }
+                .into()
+            )
+        );
+        assert_eq!(
+            cache.input_peer(PeerId::Channel(60)),
+            Some(
+                types::InputPeerChannelFromMessage {
+                    peer: Box::new(through),
+                    msg_id: 3,
+                    channel_id: 60,
+                }
+                .into()
+            )
+        );
+        assert_eq!(cache.input_user(PeerId::Channel(60)), None);
+        // Removed, it is gone entirely.
+        cache.remove(PeerId::Channel(60));
+        assert_eq!(cache.input_peer(PeerId::Channel(60)), None);
+    }
+
+    #[test]
+    fn only_channels_send_peers_in_part() {
+        let mut cache = PeerCache::new();
+        cache.add_message(&message(1, PeerId::Chat(5).to_peer(), Some(PeerId::User(7)), None));
+        cache.add_message(&message(1, PeerId::User(9).to_peer(), Some(PeerId::User(7)), None));
+        assert_eq!(cache.seen_in(PeerId::User(7)), None);
+        // Nor through a channel that can't itself be named.
+        cache.add_message(&message(1, PeerId::Channel(70).to_peer(), Some(PeerId::User(7)), None));
+        assert_eq!(cache.seen_in(PeerId::User(7)), Some((PeerId::Channel(70), 1)));
+        assert_eq!(cache.input_peer(PeerId::User(7)), None);
+        // A channel's own posts don't name it through itself.
+        cache.add_message(&message(
+            2,
+            PeerId::Channel(70).to_peer(),
+            Some(PeerId::Channel(70)),
+            None,
+        ));
+        assert_eq!(cache.seen_in(PeerId::Channel(70)), None);
+    }
+
+    #[test]
+    fn the_newest_message_is_kept_per_channel() {
+        let mut cache = PeerCache::new();
+        let from = Some(PeerId::User(7));
+        cache.add_message(&message(20, PeerId::Channel(50).to_peer(), from, None));
+        cache.add_message(&message(10, PeerId::Channel(50).to_peer(), from, None));
+        assert_eq!(cache.seen_in(PeerId::User(7)), Some((PeerId::Channel(50), 20)));
+        // Seen in another channel since: that one is the latest.
+        cache.add_message(&message(5, PeerId::Channel(60).to_peer(), from, None));
+        assert_eq!(cache.seen_in(PeerId::User(7)), Some((PeerId::Channel(60), 5)));
     }
 }

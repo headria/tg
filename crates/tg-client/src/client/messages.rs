@@ -6,7 +6,7 @@ use std::path::Path;
 use tg_tl::{enums, functions, types};
 
 use super::{Client, FileLocation};
-use crate::peers::{CachedPeer, PeerId};
+use crate::peers::PeerId;
 use crate::updates::{message_from_short, ShortFields};
 use crate::{text, Error};
 
@@ -759,8 +759,7 @@ impl Client {
                         enums::InputUser::InputUserSelf
                     } else {
                         peers
-                            .get(PeerId::User(mention.user_id))
-                            .and_then(CachedPeer::input_user)
+                            .input_user(PeerId::User(mention.user_id))
                             .ok_or(Error::PeerNotCached(PeerId::User(mention.user_id)))?
                     };
                     Ok(types::InputMessageEntityMentionName {
@@ -1126,10 +1125,7 @@ impl Client {
 
     /// A channel as requests name it, from the peer cache.
     pub(super) fn input_channel(&self, chat: PeerId) -> Result<enums::InputChannel, Error> {
-        self.peers()
-            .get(chat)
-            .and_then(CachedPeer::input_channel)
-            .ok_or(Error::PeerNotCached(chat))
+        self.peers().input_channel(chat).ok_or(Error::PeerNotCached(chat))
     }
 }
 
@@ -1333,8 +1329,7 @@ impl MessageIter {
                 *offset_rate = next_rate.unwrap_or(last.date());
                 *offset_peer = last
                     .chat()
-                    .and_then(|chat| self.client.cached_peer(chat))
-                    .and_then(|chat| chat.input_peer())
+                    .and_then(|chat| self.client.peers().input_peer(chat))
                     .unwrap_or(enums::InputPeer::Empty);
             }
         }

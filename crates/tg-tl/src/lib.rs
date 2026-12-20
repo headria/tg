@@ -325,6 +325,10 @@ impl<T: Serializable + ?Sized> Serializable for &T {
 pub trait PeerSink {
     fn user(&mut self, user: &enums::User);
     fn chat(&mut self, chat: &enums::Chat);
+    /// A message, which may mention peers seen only in part.
+    fn message(&mut self, message: &enums::Message) {
+        let _ = message;
+    }
 }
 
 /// Finds every user and chat inside a value, however deep, such as those in

@@ -699,10 +699,7 @@ impl Client {
             PeerId::User(_) => {
                 let id = match self.input_peer(chat).await? {
                     enums::InputPeer::InputPeerSelf => enums::InputUser::InputUserSelf,
-                    _ => self
-                        .cached_peer(chat)
-                        .and_then(|peer| peer.input_user())
-                        .ok_or(Error::PeerNotCached(chat))?,
+                    _ => self.peers().input_user(chat).ok_or(Error::PeerNotCached(chat))?,
                 };
                 let enums::users::UserFull::UserFull(answer) =
                     self.invoke(&functions::users::GetFullUser { id }).await?;
@@ -802,11 +799,9 @@ impl Client {
     pub(super) async fn input_user(&self, user: PeerId) -> Result<enums::InputUser, Error> {
         match self.input_peer(user).await? {
             enums::InputPeer::InputPeerSelf => Ok(enums::InputUser::InputUserSelf),
-            enums::InputPeer::User(user) => Ok(types::InputUser {
-                user_id: user.user_id,
-                access_hash: user.access_hash,
+            enums::InputPeer::User(_) | enums::InputPeer::UserFromMessage(_) => {
+                self.peers().input_user(user).ok_or(Error::PeerNotCached(user))
             }
-            .into()),
             _ => Err(Error::WrongPeer {
                 peer: user,
                 need: "a user",

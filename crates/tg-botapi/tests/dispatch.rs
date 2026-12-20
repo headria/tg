@@ -146,7 +146,9 @@ async fn handlers_run_by_group_and_filter() {
         "update:8",
     ];
     let deadline = Instant::now() + Duration::from_secs(5);
-    while log.lock().unwrap().len() < expected.len() + 1 && Instant::now() < deadline {
+    // Every handler ran, and the next page was asked for.
+    let polled = |api: &FakeApi| api.requests().iter().filter(|r| r.api_method() == "getUpdates").count();
+    while (log.lock().unwrap().len() < expected.len() + 1 || polled(&api) < 2) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     running.abort();

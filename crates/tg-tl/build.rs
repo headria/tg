@@ -49,6 +49,13 @@ fn build(input: &Path, output: &Path, root: &str, string_as_bytes: bool, with_la
         } else {
             Vec::new()
         },
+        // Messages name the peers they mention, which `min` peers are
+        // reached through.
+        watched: if with_layer {
+            vec![("Message".into(), "message".into())]
+        } else {
+            Vec::new()
+        },
     };
     fs::write(output, generate(&schema.definitions, &config)).unwrap();
 }

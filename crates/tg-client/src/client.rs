@@ -592,18 +592,16 @@ impl Client {
     /// A peer as requests name it, from the peer cache. The signed-in
     /// account itself is `inputPeerSelf`.
     ///
-    /// A user or channel that this client has never been sent has no known
-    /// access hash, and is [`Error::PeerNotCached`]: find it first, such as
+    /// A user or channel seen only in part, as authors in large groups can
+    /// be, is named through the last message it was seen in. One that this
+    /// client has never been sent has no known access hash, and is
+    /// [`Error::PeerNotCached`]: find it first, such as
     /// with [`resolve_username`](Self::resolve_username) or by listing dialogs.
     pub async fn input_peer(&self, id: PeerId) -> Result<enums::InputPeer, Error> {
         if Some(id) == self.inner.state.lock().await.session.user_id.map(PeerId::User) {
             return Ok(enums::InputPeer::InputPeerSelf);
         }
-        let peers = self.peers();
-        peers
-            .get(id)
-            .and_then(CachedPeer::input_peer)
-            .ok_or(Error::PeerNotCached(id))
+        self.peers().input_peer(id).ok_or(Error::PeerNotCached(id))
     }
 
     /// Finds a user, group or channel by username, with or without `@`.

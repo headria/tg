@@ -31,6 +31,10 @@ pub struct Config {
     /// Boxed types that `CollectPeers` reports, each with the method of
     /// `crate::PeerSink` that receives it: `("User", "user")`.
     pub peers: Vec<(String, String)>,
+    /// Boxed types that `CollectPeers` reports to a method of
+    /// `crate::PeerSink` and then also searches, since they hold peers of
+    /// their own: `("Message", "message")`.
+    pub watched: Vec<(String, String)>,
 }
 
 const OPTION: &str = "::core::option::Option";
@@ -161,6 +165,7 @@ impl<'a> Context<'a> {
             .config
             .peers
             .iter()
+            .chain(&self.config.watched)
             .map(|(name, _)| name.clone())
             .filter(|name| self.ctors_by_type.contains_key(name))
             .collect();
@@ -193,6 +198,15 @@ impl<'a> Context<'a> {
     fn sink_method(&self, type_name: &str) -> Option<&str> {
         self.config
             .peers
+            .iter()
+            .find(|(name, _)| name == type_name)
+            .map(|(_, method)| method.as_str())
+    }
+
+    /// The sink method for a boxed type that is reported and searched.
+    fn watch_method(&self, type_name: &str) -> Option<&str> {
+        self.config
+            .watched
             .iter()
             .find(|(name, _)| name == type_name)
             .map(|(_, method)| method.as_str())
@@ -592,9 +606,13 @@ impl<'a> Context<'a> {
         } else if self.bearing.contains(type_name) {
             writeln!(
                 out,
-                "impl crate::CollectPeers for {name} {{\n    fn collect_peers(&self, __sink: &mut dyn crate::PeerSink) {{\n        match self {{"
+                "impl crate::CollectPeers for {name} {{\n    fn collect_peers(&self, __sink: &mut dyn crate::PeerSink) {{"
             )
             .unwrap();
+            if let Some(method) = self.watch_method(type_name) {
+                writeln!(out, "        __sink.{method}(self);").unwrap();
+            }
+            out.push_str("        match self {\n");
             for def in ctors {
                 if !self.bearing_fields(def).is_empty() {
                     let variant = &self.variants[&def.full_name()];
@@ -810,6 +828,7 @@ mod tests {
             string_as_bytes: false,
             layer: Some(1),
             peers: vec![("User".into(), "user".into())],
+            watched: vec![("Message".into(), "message".into())],
         }
     }
 
@@ -842,6 +861,42 @@ mod tests {
         assert!(code.contains("impl crate::CollectPeers for Nothing {}"), "{code}");
         assert!(
             code.contains("Self::Outer(__x) => crate::CollectPeers::collect_peers(__x, __sink),"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn watched_types_are_reported_and_searched() {
+        let schema = parse_schema(
+            "user#00000001 id:long = User;\n\
+             message#00000002 n:int = Message;\n\
+             messageWithUser#00000003 user:User = Message;\n\
+             list#00000004 messages:Vector<Message> = List;\n",
+        )
+        .unwrap();
+        let code = generate(&schema.definitions, &config());
+        assert!(
+            code.contains("        __sink.message(self);\n        match self {\n            Self::WithUser(__x) => crate::CollectPeers::collect_peers(__x, __sink),"),
+            "{code}"
+        );
+        // Reported once, by the boxed type, not again by each constructor.
+        assert_eq!(code.matches("__sink.message(").count(), 1, "{code}");
+        assert!(
+            code.contains("crate::CollectPeers::collect_peers(&self.messages, __sink);"),
+            "{code}"
+        );
+
+        // A message that can hold no peer is still reported, and what holds
+        // it still searched.
+        let schema = parse_schema(
+            "message#00000002 n:int = Message;\n\
+             list#00000004 messages:Vector<Message> = List;\n",
+        )
+        .unwrap();
+        let code = generate(&schema.definitions, &config());
+        assert!(code.contains("        __sink.message(self);"), "{code}");
+        assert!(
+            code.contains("crate::CollectPeers::collect_peers(&self.messages, __sink);"),
             "{code}"
         );
     }
