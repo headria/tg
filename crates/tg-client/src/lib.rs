@@ -52,7 +52,7 @@ pub use client::{
     InviteLinkSettings, InvoiceRef, Joiner, JoinerIter, LoginToken, Member, MemberFilter, MemberIter, MemberStatus,
     Message, MessageIter, MessageViews, MyBoost, NewContact, NewInvoice, NewPoll, NewSticker, NewStory, OrderInfo,
     PasswordSet, PasswordToken, Permissions, PollResults, PrivacyKey, PrivacyRule, ProfileColor, QrLogin, Reaction,
-    ReactionCount, Revoked, SavedGift, SavedGiftIter, Session, ShippingAddress, ShippingOption, SignInError,
+    ReactionCount, Revoked, SavedGift, SavedGiftIter, SendAs, Session, ShippingAddress, ShippingOption, SignInError,
     StarsAmount, StarsTransaction, Sticker, StickerSet, StickerSetKind, Story, StoryEdit, StoryFeed, StoryIter,
     StoryPrivacy, Topic, TopicEdit, TopicIter, TransactionIter, TransactionPeer, TransportKind, UniqueGift, UserStatus,
     WebApp, WebAppOptions, STARS,

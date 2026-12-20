@@ -21,6 +21,7 @@ mod auth;
 mod boosts;
 mod bots;
 mod business;
+mod chat_settings;
 mod chats;
 mod contacts;
 mod files;
@@ -41,6 +42,7 @@ pub use account::{PasswordSet, QrLogin, Session};
 pub use auth::{LoginToken, PasswordToken, SignInError};
 pub use boosts::{BoostIter, BoostStatus, MyBoost};
 pub use bots::{CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
+pub use chat_settings::SendAs;
 pub use chats::{
     AdminRights, ChatInfo, Dialog, DialogIter, FullChat, Member, MemberFilter, MemberIter, MemberStatus, Permissions,
 };

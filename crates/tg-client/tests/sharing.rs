@@ -432,19 +432,37 @@ fn for_business(request: &[u8], id: i32) -> Vec<Action> {
             types::messages::AffectedMessages { pts: 11, pts_count: 1 },
         ));
     }
+    let account_update = |message| -> enums::Update {
+        types::UpdateBotNewBusinessMessage {
+            connection_id: "conn".into(),
+            message,
+            reply_to_message: None,
+            qts: 1,
+        }
+        .into()
+    };
+    if constructor == functions::messages::AddChatUser::CONSTRUCTOR_ID {
+        // The updates come inside the answer.
+        let message = fake_message(id, types::PeerChat { chat_id: 20 }.into(), 1_700_000_000, "");
+        return result(enums::messages::InvitedUsers::from(types::messages::InvitedUsers {
+            updates: types::Updates {
+                updates: vec![account_update(message)],
+                users: Vec::new(),
+                chats: Vec::new(),
+                date: 1,
+                seq: 0,
+            }
+            .into(),
+            missing_invitees: Vec::new(),
+        }));
+    }
     let text = if constructor == functions::messages::SendMessage::CONSTRUCTOR_ID {
         functions::messages::SendMessage::from_bytes(request).unwrap().message
     } else {
         String::new()
     };
     let message = fake_message(id, types::PeerUser { user_id: ADA }.into(), 1_700_000_000, &text);
-    updates(vec![types::UpdateBotNewBusinessMessage {
-        connection_id: "conn".into(),
-        message,
-        reply_to_message: None,
-        qts: 1,
-    }
-    .into()])
+    updates(vec![account_update(message)])
 }
 
 fn authorization() -> Vec<u8> {
@@ -564,7 +582,11 @@ async fn business_connections_wrap_requests_and_go_to_their_data_centre() {
     let sent = far_business.send_message(ada, "Hello").await.unwrap();
     assert_eq!(sent.id(), 80);
     assert_eq!(far_business.delete_messages(ada, &[80], true).await.unwrap(), 1);
-    far_business.delete_scheduled_messages(ada, &[1]).await.unwrap();
+    assert!(far_business
+        .add_members(PeerId::Chat(20), &[ada])
+        .await
+        .unwrap()
+        .is_empty());
     assert_eq!(
         *log.lock().unwrap(),
         ["dc2 conn", "dc2 conn", "dc2 lookup", "dc4 far", "dc4 far", "dc4 far"]

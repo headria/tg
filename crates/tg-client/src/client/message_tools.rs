@@ -107,7 +107,7 @@ impl Client {
     /// A request answered how far it got: what's left is asked for again
     /// until nothing is. Outside channels, the answer also took up numbers
     /// in the update sequence.
-    async fn until_done<R>(&self, chat: PeerId, request: impl Fn() -> R) -> Result<(), Error>
+    pub(super) async fn until_done<R>(&self, chat: PeerId, request: impl Fn() -> R) -> Result<(), Error>
     where
         R: tg_tl::RemoteCall<Return = enums::messages::AffectedHistory>,
     {
@@ -143,8 +143,7 @@ impl Client {
             peer: self.input_peer(chat).await?,
             id: ids.to_vec(),
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 
@@ -154,8 +153,7 @@ impl Client {
             peer: self.input_peer(chat).await?,
             id: ids.to_vec(),
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 
@@ -224,8 +222,7 @@ impl Client {
                 channel: self.input_channel(chat)?,
                 max_id: 0,
             };
-            let updates = self.invoke(&request).await?;
-            self.feed_updates(updates);
+            self.invoke(&request).await?;
             return Ok(());
         }
         let peer = self.input_peer(chat).await?;
@@ -375,8 +372,7 @@ impl Client {
                 enums::PaidReactionPrivacy::Default
             }),
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 

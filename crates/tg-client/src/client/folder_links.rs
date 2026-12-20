@@ -168,8 +168,7 @@ impl Client {
             slug: slug(link).to_owned(),
             peers: self.input_peers(chats).await?,
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 
@@ -189,8 +188,7 @@ impl Client {
             chatlist: chatlist(folder_id),
             peers: self.input_peers(chats).await?,
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 
@@ -217,8 +215,7 @@ impl Client {
             chatlist: chatlist(folder_id),
             peers: self.input_peers(leave).await?,
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 }

@@ -156,8 +156,7 @@ impl Client {
             channel: self.input_channel(chat)?,
             emoji_status: raw_status(status),
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 
@@ -250,8 +249,7 @@ impl Client {
             color: color.color,
             background_emoji_id: color.background_emoji_id,
         };
-        let updates = self.invoke(&request).await?;
-        self.feed_updates(updates);
+        self.invoke(&request).await?;
         Ok(())
     }
 

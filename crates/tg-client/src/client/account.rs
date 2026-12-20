@@ -58,7 +58,7 @@ fn error_of(error: SignInError) -> Error {
 
 impl Client {
     /// The account's password parameters, as `account.getPassword` gives them.
-    async fn password_settings(&self) -> Result<types::account::Password, Error> {
+    pub(super) async fn password_settings(&self) -> Result<types::account::Password, Error> {
         Ok(*self.password_token().await?.password)
     }
 
@@ -144,7 +144,7 @@ impl Client {
         }
     }
 
-    async fn proof_of(
+    pub(super) async fn proof_of(
         &self,
         settings: &types::account::Password,
         password: &str,
