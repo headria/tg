@@ -21,7 +21,8 @@
 //! It signs in as a bot or as a user, with a two-step verification password
 //! when the account has one, and delivers updates in order, fetching the ones
 //! that were missed. It downloads and uploads files, and sends, edits,
-//! forwards, deletes and lists messages, with their formatting written as
+//! forwards, deletes, lists and searches messages, lists chats and their
+//! members and runs groups and channels, with formatting written as
 //! HTML or Markdown (see [`text`]).
 
 mod client;
@@ -35,8 +36,9 @@ pub mod text;
 mod updates;
 
 pub use client::{
-    Client, Config, Download, FileLocation, History, InputMessage, LoginToken, Message, PasswordToken, SignInError,
-    TransportKind,
+    AdminRights, ChatInfo, Client, Config, Dialog, DialogIter, Download, FileLocation, FullChat, InputMessage,
+    LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, PasswordToken, Permissions,
+    SignInError, TransportKind,
 };
 pub use errors::{Error, RpcError};
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};

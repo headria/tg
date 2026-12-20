@@ -17,12 +17,16 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 
 pub use crate::connection::TransportKind;
 mod auth;
+mod chats;
 mod files;
 mod messages;
 
 pub use auth::{LoginToken, PasswordToken, SignInError};
+pub use chats::{
+    AdminRights, ChatInfo, Dialog, DialogIter, FullChat, Member, MemberFilter, MemberIter, MemberStatus, Permissions,
+};
 pub use files::{Download, FileLocation};
-pub use messages::{History, InputMessage, Message};
+pub use messages::{InputMessage, Message, MessageIter};
 
 use crate::connection::{Connection, Connector};
 use crate::peers::{CachedPeer, PeerCache, PeerId};
@@ -429,6 +433,12 @@ impl Client {
     pub(crate) fn feed_update(&self, update: enums::Update, date: i32) {
         let short = tg_tl::types::UpdateShort { update, date }.into();
         let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(short)));
+    }
+
+    /// Updates that came inside a request's answer rather than as it,
+    /// such as those of `messages.invitedUsers`.
+    pub(crate) fn feed_updates(&self, updates: enums::Updates) {
+        let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(updates)));
     }
 
     /// The account changed: updates start over.

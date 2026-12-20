@@ -933,16 +933,34 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn history(&self, chat: PeerId) -> History {
-        History {
-            client: self.clone(),
-            chat,
-            peer: None,
-            offset_id: 0,
-            remaining: None,
-            buffer: VecDeque::new(),
-            done: false,
-        }
+    pub fn history(&self, chat: PeerId) -> MessageIter {
+        MessageIter::new(self, Source::History(chat))
+    }
+
+    /// The messages in a chat that contain some text, newest first. An
+    /// empty query with a [`filter`](MessageIter::filter) lists, say, the
+    /// chat's photos.
+    pub fn search_messages(&self, chat: PeerId, query: &str) -> MessageIter {
+        MessageIter::new(
+            self,
+            Source::Search {
+                chat,
+                query: query.to_owned(),
+            },
+        )
+    }
+
+    /// The messages in all of this account's chats that contain some text,
+    /// newest first.
+    pub fn search_global(&self, query: &str) -> MessageIter {
+        MessageIter::new(
+            self,
+            Source::Global {
+                query: query.to_owned(),
+                offset_rate: 0,
+                offset_peer: enums::InputPeer::Empty,
+            },
+        )
     }
 
     /// Marks a chat's messages up to `max_id` as read, or all of them with 0.
@@ -1010,7 +1028,7 @@ impl Client {
     }
 
     /// A channel as requests name it, from the peer cache.
-    fn input_channel(&self, chat: PeerId) -> Result<enums::InputChannel, Error> {
+    pub(super) fn input_channel(&self, chat: PeerId) -> Result<enums::InputChannel, Error> {
         self.peers()
             .get(chat)
             .and_then(CachedPeer::input_channel)
@@ -1033,10 +1051,29 @@ fn messages_of(messages: enums::messages::Messages) -> Vec<Message> {
         .collect()
 }
 
-/// A chat's messages, newest first. See [`Client::history`].
-pub struct History {
+/// Where a [`MessageIter`] reads from.
+enum Source {
+    History(PeerId),
+    Search {
+        chat: PeerId,
+        query: String,
+    },
+    Global {
+        query: String,
+        /// Where the last page ended, as the server says.
+        offset_rate: i32,
+        offset_peer: enums::InputPeer,
+    },
+}
+
+/// Messages, newest first, fetched a page at a time as they are read:
+/// a chat's history ([`Client::history`]), or what a search found
+/// ([`Client::search_messages`], [`Client::search_global`]).
+pub struct MessageIter {
     client: Client,
-    chat: PeerId,
+    source: Source,
+    filter: enums::MessagesFilter,
+    from: Option<PeerId>,
     peer: Option<enums::InputPeer>,
     /// Older than this message; 0 for the newest.
     offset_id: i32,
@@ -1045,7 +1082,21 @@ pub struct History {
     done: bool,
 }
 
-impl History {
+impl MessageIter {
+    fn new(client: &Client, source: Source) -> Self {
+        Self {
+            client: client.clone(),
+            source,
+            filter: enums::MessagesFilter::InputMessagesFilterEmpty,
+            from: None,
+            peer: None,
+            offset_id: 0,
+            remaining: None,
+            buffer: VecDeque::new(),
+            done: false,
+        }
+    }
+
     /// Reads no more than this many messages.
     pub fn limit(mut self, limit: usize) -> Self {
         self.remaining = Some(limit);
@@ -1058,7 +1109,20 @@ impl History {
         self
     }
 
-    /// The next message, older than the last; `None` at the start of the chat.
+    /// Only messages of a kind, such as `InputMessagesFilterPhotos`. For
+    /// searches only: a chat's history has every message.
+    pub fn filter(mut self, filter: enums::MessagesFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Only messages that this user sent. For searches in a chat only.
+    pub fn from(mut self, sender: PeerId) -> Self {
+        self.from = Some(sender);
+        self
+    }
+
+    /// The next message, older than the last; `None` once there are no more.
     pub async fn next(&mut self) -> Result<Option<Message>, Error> {
         if self.remaining == Some(0) {
             return Ok(None);
@@ -1075,33 +1139,105 @@ impl History {
         Ok(message)
     }
 
+    /// The chat's peer, looked up once.
+    async fn peer(&mut self, chat: PeerId) -> Result<enums::InputPeer, Error> {
+        if let Some(peer) = &self.peer {
+            return Ok(peer.clone());
+        }
+        let peer = self.client.input_peer(chat).await?;
+        self.peer = Some(peer.clone());
+        Ok(peer)
+    }
+
     async fn fetch(&mut self) -> Result<(), Error> {
-        let peer = match &self.peer {
-            Some(peer) => peer.clone(),
-            None => {
-                let peer = self.client.input_peer(self.chat).await?;
-                self.peer = Some(peer.clone());
-                peer
+        let limit = self.remaining.unwrap_or(BATCH).min(BATCH);
+        let answer = match &self.source {
+            Source::History(chat) => {
+                let chat = *chat;
+                let request = functions::messages::GetHistory {
+                    peer: self.peer(chat).await?,
+                    offset_id: self.offset_id,
+                    offset_date: 0,
+                    add_offset: 0,
+                    limit: limit as i32,
+                    max_id: 0,
+                    min_id: 0,
+                    hash: 0,
+                };
+                self.client.invoke(&request).await?
+            }
+            Source::Search { chat, query } => {
+                let (chat, q) = (*chat, query.clone());
+                let from_id = match self.from {
+                    Some(from) => Some(self.client.input_peer(from).await?),
+                    None => None,
+                };
+                let request = functions::messages::Search {
+                    peer: self.peer(chat).await?,
+                    q,
+                    from_id,
+                    saved_peer_id: None,
+                    saved_reaction: None,
+                    top_msg_id: None,
+                    filter: self.filter.clone(),
+                    min_date: 0,
+                    max_date: 0,
+                    offset_id: self.offset_id,
+                    add_offset: 0,
+                    limit: limit as i32,
+                    max_id: 0,
+                    min_id: 0,
+                    hash: 0,
+                };
+                self.client.invoke(&request).await?
+            }
+            Source::Global {
+                query,
+                offset_rate,
+                offset_peer,
+            } => {
+                let request = functions::messages::SearchGlobal {
+                    broadcasts_only: false,
+                    groups_only: false,
+                    users_only: false,
+                    folder_id: None,
+                    community: None,
+                    q: query.clone(),
+                    filter: self.filter.clone(),
+                    min_date: 0,
+                    max_date: 0,
+                    offset_rate: *offset_rate,
+                    offset_peer: offset_peer.clone(),
+                    offset_id: self.offset_id,
+                    limit: limit as i32,
+                };
+                self.client.invoke(&request).await?
             }
         };
-        let limit = self.remaining.unwrap_or(BATCH).min(BATCH);
-        let request = functions::messages::GetHistory {
-            peer,
-            offset_id: self.offset_id,
-            offset_date: 0,
-            add_offset: 0,
-            limit: limit as i32,
-            max_id: 0,
-            min_id: 0,
-            hash: 0,
-        };
-        let answer = self.client.invoke(&request).await?;
-        // A plain list is the whole history; a part of it says how much.
+        // A plain list is everything there is; a part of it says how much.
         let whole = matches!(answer, enums::messages::Messages::Messages(_));
+        let next_rate = match &answer {
+            enums::messages::Messages::Slice(slice) => slice.next_rate,
+            _ => None,
+        };
         let messages = messages_of(answer);
         self.done = whole || messages.len() < limit;
         if let Some(last) = messages.last() {
             self.offset_id = last.id();
+            if let Source::Global {
+                offset_rate,
+                offset_peer,
+                ..
+            } = &mut self.source
+            {
+                // A global search goes on from the last message's chat.
+                *offset_rate = next_rate.unwrap_or(last.date());
+                *offset_peer = last
+                    .chat()
+                    .and_then(|chat| self.client.cached_peer(chat))
+                    .and_then(|chat| chat.input_peer())
+                    .unwrap_or(enums::InputPeer::Empty);
+            }
         }
         self.buffer.extend(messages);
         Ok(())

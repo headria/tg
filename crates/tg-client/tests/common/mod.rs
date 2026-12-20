@@ -390,3 +390,72 @@ pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// A user with an access hash, a first name and a username.
+pub fn fake_user(id: i64, hash: i64, name: &str, username: &str) -> enums::User {
+    const ACCESS_HASH: u32 = 1 << 0;
+    const FIRST_NAME: u32 = 1 << 1;
+    const USERNAME: u32 = 1 << 3;
+    let mut bytes = Vec::new();
+    0xb1b8cc83u32.serialize(&mut bytes);
+    (ACCESS_HASH | FIRST_NAME | USERNAME).serialize(&mut bytes);
+    0u32.serialize(&mut bytes);
+    id.serialize(&mut bytes);
+    hash.serialize(&mut bytes);
+    name.serialize(&mut bytes);
+    username.serialize(&mut bytes);
+    enums::User::from_bytes(&bytes).unwrap()
+}
+
+/// A channel, or with `megagroup` a supergroup, with a username.
+pub fn fake_channel(id: i64, hash: i64, title: &str, username: &str, megagroup: bool) -> enums::Chat {
+    const BROADCAST: u32 = 1 << 5;
+    const USERNAME: u32 = 1 << 6;
+    const MEGAGROUP: u32 = 1 << 8;
+    const ACCESS_HASH: u32 = 1 << 13;
+    let kind = if megagroup { MEGAGROUP } else { BROADCAST };
+    let mut bytes = Vec::new();
+    0x7ad15240u32.serialize(&mut bytes);
+    (kind | USERNAME | ACCESS_HASH).serialize(&mut bytes);
+    0u32.serialize(&mut bytes);
+    id.serialize(&mut bytes);
+    hash.serialize(&mut bytes);
+    title.serialize(&mut bytes);
+    username.serialize(&mut bytes);
+    0x37c1011cu32.serialize(&mut bytes);
+    1_600_000_000i32.serialize(&mut bytes);
+    enums::Chat::from_bytes(&bytes).unwrap()
+}
+
+/// A basic group.
+pub fn fake_group(id: i64, title: &str, members: i32) -> enums::Chat {
+    let mut bytes = Vec::new();
+    0x41cbf256u32.serialize(&mut bytes);
+    0u32.serialize(&mut bytes);
+    id.serialize(&mut bytes);
+    title.serialize(&mut bytes);
+    0x37c1011cu32.serialize(&mut bytes);
+    members.serialize(&mut bytes);
+    1_600_000_000i32.serialize(&mut bytes);
+    1i32.serialize(&mut bytes);
+    enums::Chat::from_bytes(&bytes).unwrap()
+}
+
+/// An incoming message with text.
+pub fn fake_message(id: i32, peer: enums::Peer, date: i32, text: &str) -> enums::Message {
+    let mut bytes = Vec::new();
+    0x7600b9d3u32.serialize(&mut bytes);
+    0u32.serialize(&mut bytes);
+    0u32.serialize(&mut bytes);
+    id.serialize(&mut bytes);
+    peer.serialize(&mut bytes);
+    date.serialize(&mut bytes);
+    text.serialize(&mut bytes);
+    enums::Message::from_bytes(&bytes).unwrap()
+}
+
+/// `peerNotifySettings` with nothing set.
+pub fn no_notify_settings(bytes: &mut Vec<u8>) {
+    0x99622c0cu32.serialize(bytes);
+    0u32.serialize(bytes);
+}
