@@ -5,6 +5,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+use crate::peers::{text, CachedPeer};
 use crate::UpdateState;
 
 /// The state that lets a client come back as the same session: which data
@@ -25,6 +26,8 @@ pub struct SessionData {
     pub bot: bool,
     /// Where the account's updates stood, to catch up from.
     pub updates: Option<UpdateState>,
+    /// The peer cache: users, groups and channels with their access hashes.
+    pub peers: Vec<CachedPeer>,
 }
 
 const HEADER: &str = "tg-session 1";
@@ -74,6 +77,10 @@ impl SessionData {
             for (channel_id, pts) in &updates.channels {
                 out.push_str(&format!("channel {channel_id} {pts}\n"));
             }
+        }
+        for peer in &self.peers {
+            out.push_str(&text::write(peer));
+            out.push('\n');
         }
         for (dc_id, key) in &self.auth_keys {
             out.push_str(&format!("key {dc_id} "));
@@ -134,6 +141,9 @@ impl SessionData {
                         .channels
                         .insert(channel_id, pts);
                 }
+                "peer" => out
+                    .peers
+                    .push(text::read(parts.collect::<Vec<_>>().join(" ").as_str())?),
                 "" => {}
                 // A newer version may add fields.
                 _ => {}
@@ -153,6 +163,7 @@ impl fmt::Debug for SessionData {
             .field("user_id", &self.user_id)
             .field("bot", &self.bot)
             .field("updates", &self.updates)
+            .field("peers", &self.peers.len())
             .finish()
     }
 }
@@ -174,6 +185,16 @@ mod tests {
                 seq: 7,
                 channels: [(5, 10), (1_000_000_000_000, 99)].into_iter().collect(),
             }),
+            peers: vec![crate::peers::CachedPeer {
+                id: crate::PeerId::Channel(9),
+                kind: crate::PeerKind::Megagroup,
+                access_hash: Some(-5),
+                min: false,
+                username: Some("group".into()),
+                other_usernames: vec!["group2".into()],
+                phone: None,
+                name: "A group".into(),
+            }],
             ..Default::default()
         };
         session.auth_keys.insert(2, core::array::from_fn(|i| i as u8));

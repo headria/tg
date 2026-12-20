@@ -321,6 +321,56 @@ impl<T: Serializable + ?Sized> Serializable for &T {
     }
 }
 
+/// Receives the users and chats that [`CollectPeers`] finds.
+pub trait PeerSink {
+    fn user(&mut self, user: &enums::User);
+    fn chat(&mut self, chat: &enums::Chat);
+}
+
+/// Finds every user and chat inside a value, however deep, such as those in
+/// a request's result. Telegram sends a peer's access hash only along with
+/// what mentions the peer, so a client keeps what this finds.
+pub trait CollectPeers {
+    fn collect_peers(&self, sink: &mut dyn PeerSink) {
+        let _ = sink;
+    }
+}
+
+macro_rules! no_peers {
+    ($($ty:ty),*) => { $(impl CollectPeers for $ty {})* };
+}
+no_peers!(i32, u32, i64, u8, f64, bool, String);
+
+impl<const N: usize> CollectPeers for [u8; N] {}
+
+impl<T: CollectPeers> CollectPeers for Vec<T> {
+    fn collect_peers(&self, sink: &mut dyn PeerSink) {
+        for item in self {
+            item.collect_peers(sink);
+        }
+    }
+}
+
+impl<T: CollectPeers> CollectPeers for RawVec<T> {
+    fn collect_peers(&self, sink: &mut dyn PeerSink) {
+        self.0.collect_peers(sink);
+    }
+}
+
+impl<T: CollectPeers> CollectPeers for Option<T> {
+    fn collect_peers(&self, sink: &mut dyn PeerSink) {
+        if let Some(value) = self {
+            value.collect_peers(sink);
+        }
+    }
+}
+
+impl<T: CollectPeers + ?Sized> CollectPeers for Box<T> {
+    fn collect_peers(&self, sink: &mut dyn PeerSink) {
+        (**self).collect_peers(sink);
+    }
+}
+
 impl<T: RemoteCall + ?Sized> RemoteCall for &T {
     type Return = T::Return;
 }

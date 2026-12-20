@@ -471,7 +471,9 @@ impl MessageBox {
     }
 
     /// What to do next: fetch a difference, or wait.
-    pub fn next_action(&mut self, now: Instant, bot: bool) -> Action {
+    ///
+    /// `channel_hash` looks up the access hashes that the box itself was not sent.
+    pub fn next_action(&mut self, now: Instant, bot: bool, channel_hash: &dyn Fn(i64) -> Option<i64>) -> Action {
         if self.state.is_none() {
             return Action::Wait(None);
         }
@@ -507,7 +509,8 @@ impl MessageBox {
         }
         while let Some(&id) = self.channel_differences.iter().next() {
             let pts = self.state.as_ref().and_then(|state| state.channels.get(&id)).copied();
-            let (Some(pts), Some(&access_hash)) = (pts, self.channel_hashes.get(&id)) else {
+            let access_hash = self.channel_hashes.get(&id).copied().or_else(|| channel_hash(id));
+            let (Some(pts), Some(access_hash)) = (pts, access_hash) else {
                 // Without its hash the channel can't be asked about.
                 self.forget_channel(id);
                 continue;
@@ -975,7 +978,7 @@ mod tests {
         mbox.process(short(new_message(2, 12)), now);
         assert_eq!(ready(&mut mbox), ["m1", "m2"]);
         assert_eq!(mbox.state().unwrap().pts, 12);
-        assert!(is_wait(&mbox.next_action(now, false)));
+        assert!(is_wait(&mbox.next_action(now, false, &|_| None)));
     }
 
     #[test]
@@ -985,12 +988,17 @@ mod tests {
         mbox.process(short(new_message(2, 12)), now);
         assert_eq!(ready(&mut mbox), Vec::<String>::new());
         // It waits for the one before it, but not forever.
-        assert_eq!(mbox.next_action(now, false), Action::Wait(Some(now + GAP_TIMEOUT)));
+        assert_eq!(
+            mbox.next_action(now, false, &|_| None),
+            Action::Wait(Some(now + GAP_TIMEOUT))
+        );
 
         mbox.process(short(new_message(1, 11)), now + Duration::from_millis(100));
         assert_eq!(ready(&mut mbox), ["m1", "m2"]);
         assert_eq!(mbox.state().unwrap().pts, 12);
-        assert!(is_wait(&mbox.next_action(now + Duration::from_secs(1), false)));
+        assert!(is_wait(
+            &mbox.next_action(now + Duration::from_secs(1), false, &|_| None)
+        ));
     }
 
     #[test]
@@ -1000,7 +1008,7 @@ mod tests {
         mbox.process(short(new_message(3, 13)), now);
 
         let later = now + GAP_TIMEOUT;
-        let Action::GetDifference(request) = mbox.next_action(later, false) else {
+        let Action::GetDifference(request) = mbox.next_action(later, false, &|_| None) else {
             panic!("no difference asked for");
         };
         assert_eq!((request.pts, request.qts, request.date), (10, 5, 1_700_000_000));
@@ -1015,7 +1023,7 @@ mod tests {
                 ..state(13, 5, 4)
             }
         );
-        assert!(is_wait(&mbox.next_action(later, false)));
+        assert!(is_wait(&mbox.next_action(later, false, &|_| None)));
     }
 
     #[test]
@@ -1023,7 +1031,10 @@ mod tests {
         let now = Instant::now();
         let mut mbox = tracking(now);
         mbox.process(enums::Updates::TooLong, now);
-        assert!(matches!(mbox.next_action(now, false), Action::GetDifference(_)));
+        assert!(matches!(
+            mbox.next_action(now, false, &|_| None),
+            Action::GetDifference(_)
+        ));
 
         let enums::updates::Difference::Difference(whole) = difference(vec![1], 11, 5, 3) else {
             unreachable!()
@@ -1038,13 +1049,13 @@ mod tests {
             intermediate_state: whole.state,
         };
         mbox.apply_difference(slice.into(), now);
-        let Action::GetDifference(request) = mbox.next_action(now, false) else {
+        let Action::GetDifference(request) = mbox.next_action(now, false, &|_| None) else {
             panic!("a slice is not the end");
         };
         assert_eq!(request.pts, 11);
         mbox.apply_difference(difference(vec![2], 12, 5, 3), now);
         assert_eq!(ready(&mut mbox), ["m1", "m2"]);
-        assert!(is_wait(&mbox.next_action(now, false)));
+        assert!(is_wait(&mbox.next_action(now, false, &|_| None)));
 
         mbox.apply_difference(types::updates::DifferenceTooLong { pts: 500 }.into(), now);
         assert_eq!(mbox.state().unwrap().pts, 500);
@@ -1078,9 +1089,9 @@ mod tests {
 
         // One that nothing fills leads to the difference.
         mbox.process(batch(vec![new_message(3, 13)], Vec::new(), 9), now);
-        assert!(is_wait(&mbox.next_action(now, false)));
+        assert!(is_wait(&mbox.next_action(now, false, &|_| None)));
         assert!(matches!(
-            mbox.next_action(now + GAP_TIMEOUT, false),
+            mbox.next_action(now + GAP_TIMEOUT, false, &|_| None),
             Action::GetDifference(_)
         ));
     }
@@ -1096,7 +1107,7 @@ mod tests {
         assert_eq!(ready(&mut mbox), ["c1"]);
 
         let later = now + GAP_TIMEOUT;
-        let Action::GetChannelDifference(id, request) = mbox.next_action(later, false) else {
+        let Action::GetChannelDifference(id, request) = mbox.next_action(later, false, &|_| None) else {
             panic!("no channel difference asked for");
         };
         assert_eq!((id, request.pts, request.limit), (CHANNEL, 100, 100));
@@ -1121,7 +1132,7 @@ mod tests {
             users: Vec::new(),
         };
         mbox.apply_channel_difference(CHANNEL, part.into(), later);
-        let Action::GetChannelDifference(_, request) = mbox.next_action(later, true) else {
+        let Action::GetChannelDifference(_, request) = mbox.next_action(later, true, &|_| None) else {
             panic!("no second request");
         };
         // Bots may fetch more at once.
@@ -1136,7 +1147,7 @@ mod tests {
         // The held update follows on from the difference.
         assert_eq!(ready(&mut mbox), ["c2", "c3"]);
         assert_eq!(mbox.state().unwrap().channels[&CHANNEL], 102);
-        assert!(is_wait(&mbox.next_action(later, false)));
+        assert!(is_wait(&mbox.next_action(later, false, &|_| None)));
     }
 
     #[test]
@@ -1145,9 +1156,29 @@ mod tests {
         let mut mbox = tracking(now);
         mbox.process(short(new_channel_message(1, 100)), now);
         mbox.process(short(new_channel_message(3, 102)), now);
-        assert!(is_wait(&mbox.next_action(now + GAP_TIMEOUT, false)));
+        assert!(is_wait(&mbox.next_action(now + GAP_TIMEOUT, false, &|_| None)));
         assert!(!mbox.state().unwrap().channels.contains_key(&CHANNEL));
         assert_eq!(ready(&mut mbox), ["c1"]);
+    }
+
+    #[test]
+    fn a_channel_hash_can_come_from_the_peer_cache() {
+        let now = Instant::now();
+        let mut mbox = tracking(now);
+        mbox.process(short(new_channel_message(1, 100)), now);
+        mbox.process(short(new_channel_message(3, 102)), now);
+        let lookup = |id: i64| (id == CHANNEL).then_some(HASH);
+        let Action::GetChannelDifference(_, request) = mbox.next_action(now + GAP_TIMEOUT, false, &lookup) else {
+            panic!("no channel difference asked for");
+        };
+        assert_eq!(
+            request.channel,
+            types::InputChannel {
+                channel_id: CHANNEL,
+                access_hash: HASH
+            }
+            .into()
+        );
     }
 
     #[test]
@@ -1161,7 +1192,7 @@ mod tests {
             last_msg_date: None,
         };
         mbox.process(batch(vec![too_long.into()], vec![channel_chat()], 0), now);
-        let Action::GetChannelDifference(_, request) = mbox.next_action(now, false) else {
+        let Action::GetChannelDifference(_, request) = mbox.next_action(now, false, &|_| None) else {
             panic!("no channel difference asked for");
         };
         assert_eq!(request.pts, 40);
@@ -1229,25 +1260,37 @@ mod tests {
         mbox.process(short(new_message(2, 50)), now);
         mbox.process(short(new_message(1, 20)), now);
         assert_eq!(ready(&mut mbox), ["m2", "m1"]);
-        assert_eq!(mbox.next_action(now + IDLE_TIMEOUT, false), Action::Wait(None));
+        assert_eq!(
+            mbox.next_action(now + IDLE_TIMEOUT, false, &|_| None),
+            Action::Wait(None)
+        );
     }
 
     #[test]
     fn silence_and_new_sessions_fetch_the_difference() {
         let now = Instant::now();
         let mut mbox = tracking(now);
-        assert_eq!(mbox.next_action(now, false), Action::Wait(Some(now + IDLE_TIMEOUT)));
+        assert_eq!(
+            mbox.next_action(now, false, &|_| None),
+            Action::Wait(Some(now + IDLE_TIMEOUT))
+        );
         assert!(matches!(
-            mbox.next_action(now + IDLE_TIMEOUT, false),
+            mbox.next_action(now + IDLE_TIMEOUT, false, &|_| None),
             Action::GetDifference(_)
         ));
 
         let mut mbox = tracking(now);
         mbox.new_session();
-        assert!(matches!(mbox.next_action(now, false), Action::GetDifference(_)));
+        assert!(matches!(
+            mbox.next_action(now, false, &|_| None),
+            Action::GetDifference(_)
+        ));
 
         let mut mbox = MessageBox::new(now);
         mbox.set_state(state(10, 5, 3), true, now);
-        assert!(matches!(mbox.next_action(now, false), Action::GetDifference(_)));
+        assert!(matches!(
+            mbox.next_action(now, false, &|_| None),
+            Action::GetDifference(_)
+        ));
     }
 }

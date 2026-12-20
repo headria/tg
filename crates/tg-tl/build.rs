@@ -43,6 +43,12 @@ fn build(input: &Path, output: &Path, root: &str, string_as_bytes: bool, with_la
         } else {
             None
         },
+        // The protocol's own types hold no peers.
+        peers: if with_layer {
+            vec![("User".into(), "user".into()), ("Chat".into(), "chat".into())]
+        } else {
+            Vec::new()
+        },
     };
     fs::write(output, generate(&schema.definitions, &config)).unwrap();
 }

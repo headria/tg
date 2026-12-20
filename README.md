@@ -14,10 +14,10 @@ updates in order.
 |---|---|
 | `tg-tl-parser` | Parser for Telegram's TL schema files |
 | `tg-tl-gen` | Generates Rust types and their serialization from a schema |
-| `tg-tl` | The generated API (layer 237: 2,702 structs, 689 enums, 913 functions) and the serialization traits |
+| `tg-tl` | The generated API (layer 237: 2,702 structs, 689 enums, 913 functions), the serialization traits, and `CollectPeers`, which finds every user and chat inside any value |
 | `tg-crypto` | AES-256-IGE, MTProto 2.0 message encryption, `RSA_PAD`, `pq` factorization, Diffie-Hellman checks, the SRP proof for two-step verification passwords |
 | `tg-mtproto` | Transports (abridged, intermediate, full), the key exchange, the encrypted message envelope, and the session state machine (containers, acknowledgements, RPC results and errors, gzip, salt and bad-message recovery) |
-| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), and saves and loads the session, update state included |
+| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), keeps a peer cache (access hashes, usernames, phone numbers, Bot API ids) filled from every result and update, and saves and loads the session, update state and peers included |
 
 Everything below the client is free of IO: it turns bytes into bytes, so the
 same code can serve a blocking socket, an async runtime or a test.
@@ -35,6 +35,7 @@ if !client.is_authorized().await? {
     client.session().await.save("my.session")?;
 }
 let config = client.invoke(&functions::help::GetConfig {}).await?;
+let durov = client.resolve_username("durov").await?;
 
 loop {
     let update = client.next_update().await?;
@@ -46,7 +47,7 @@ A session file holds the account's keys. Keep it as you would a password.
 
 ## What is next
 
-1. Peers with their access hashes cached, and the session stored in SQLite as well as in a file.
+1. The session stored in SQLite as well as in a file; message ids and peers that were only seen in part (`min`), through the messages they were seen in.
 2. The rest of the session layer: the time window on message ids, answers to
    the server's state requests, gzip for large requests.
 3. Files, then the high-level methods and types.

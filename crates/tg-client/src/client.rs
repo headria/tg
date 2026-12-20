@@ -13,7 +13,7 @@ use tokio::time::{sleep, sleep_until, timeout};
 use tg_crypto::AuthKey;
 use tg_mtproto::mtp::Mtp;
 use tg_mtproto::{authentication, plain, MsgIdGenerator};
-use tg_tl::{enums, functions, Deserializable, Identifiable, RemoteCall, Serializable};
+use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, RemoteCall, Serializable};
 
 pub use crate::connection::TransportKind;
 mod auth;
@@ -21,6 +21,7 @@ mod auth;
 pub use auth::{LoginToken, PasswordToken, SignInError};
 
 use crate::connection::{Connection, Connector};
+use crate::peers::{CachedPeer, PeerCache, PeerId};
 use crate::sender::{self, RawUpdate, SenderHandle};
 use crate::updates::{Action, MessageBox, Update, UpdateState};
 use crate::{dc, Error, SessionData};
@@ -160,6 +161,9 @@ struct Inner {
     updates: Mutex<Updates>,
     /// Set when the account changes, so that [`Client::next_update`] starts over.
     restart_updates: AtomicBool,
+    /// What is known about users, groups and channels. Held only briefly,
+    /// never across an `await`.
+    peers: std::sync::Mutex<PeerCache>,
 }
 
 /// What [`Client::next_update`] works with.
@@ -196,8 +200,13 @@ impl Client {
         let dc_id = session.dc_id.unwrap_or(config.dc_id);
         session.dc_id = Some(dc_id);
         let (updates_tx, updates_rx) = mpsc::channel(UPDATE_QUEUE);
+        let mut peers = PeerCache::new();
+        for peer in std::mem::take(&mut session.peers) {
+            peers.insert(peer);
+        }
         let client = Self {
             inner: Arc::new(Inner {
+                peers: std::sync::Mutex::new(peers),
                 init_prefix: config.init_prefix(),
                 config,
                 connector,
@@ -223,9 +232,17 @@ impl Client {
     ///
     /// A short flood wait is waited out, and a request that the server sends
     /// to another data centre is made again there. See [`Config::flood_sleep_threshold`].
-    pub async fn invoke<R: RemoteCall>(&self, request: &R) -> Result<R::Return, Error> {
+    ///
+    /// Every user and chat in the result goes into the peer cache, with its
+    /// access hash, for later requests to name.
+    pub async fn invoke<R: RemoteCall>(&self, request: &R) -> Result<R::Return, Error>
+    where
+        R::Return: CollectPeers,
+    {
         let result = self.invoke_serialized(request.to_bytes()).await?;
-        Ok(R::Return::from_bytes(&result)?)
+        let result = R::Return::from_bytes(&result)?;
+        self.peers().extend_from(&result);
+        Ok(result)
     }
 
     /// [`invoke`](Self::invoke) for a request that is already serialized.
@@ -285,10 +302,19 @@ impl Client {
                 updates.started = true;
             }
             if let Some(update) = updates.mbox.pop() {
+                let mut peers = self.peers();
+                peers.extend_from(&*update.users);
+                peers.extend_from(&*update.chats);
                 return Ok(update);
             }
             let bot = self.inner.state.lock().await.session.bot;
-            match updates.mbox.next_action(std::time::Instant::now(), bot) {
+            let action = {
+                let peers = self.peers();
+                updates
+                    .mbox
+                    .next_action(std::time::Instant::now(), bot, &|id| peers.channel_hash(id))
+            };
+            match action {
                 Action::GetDifference(request) => {
                     let difference = self.invoke(&request).await?;
                     updates.mbox.apply_difference(difference, std::time::Instant::now());
@@ -404,7 +430,87 @@ impl Client {
     /// The session as it is now, to save. It changes when a key is created
     /// and when the session moves to another data centre.
     pub async fn session(&self) -> SessionData {
-        self.inner.state.lock().await.session.clone()
+        let mut session = self.inner.state.lock().await.session.clone();
+        session.peers = self.peers().iter().cloned().collect();
+        session
+    }
+
+    /// The peer cache. Don't hold it across an `await`.
+    pub(crate) fn peers(&self) -> std::sync::MutexGuard<'_, PeerCache> {
+        // A panic while the cache was held leaves it whole: each change is one insert.
+        self.inner.peers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// What the peer cache holds about a peer.
+    pub fn cached_peer(&self, id: PeerId) -> Option<CachedPeer> {
+        self.peers().get(id).cloned()
+    }
+
+    /// A peer as requests name it, from the peer cache. The signed-in
+    /// account itself is `inputPeerSelf`.
+    ///
+    /// A user or channel that this client has never been sent has no known
+    /// access hash, and is [`Error::PeerNotCached`]: find it first, such as
+    /// with [`resolve_username`](Self::resolve_username) or by listing dialogs.
+    pub async fn input_peer(&self, id: PeerId) -> Result<enums::InputPeer, Error> {
+        if Some(id) == self.inner.state.lock().await.session.user_id.map(PeerId::User) {
+            return Ok(enums::InputPeer::InputPeerSelf);
+        }
+        let peers = self.peers();
+        peers
+            .get(id)
+            .and_then(CachedPeer::input_peer)
+            .ok_or(Error::PeerNotCached(id))
+    }
+
+    /// Finds a user, group or channel by username, with or without `@`.
+    /// Asks the server only when the cache doesn't know it. `None` when
+    /// nobody has the username.
+    pub async fn resolve_username(&self, username: &str) -> Result<Option<CachedPeer>, Error> {
+        let username = username.trim_start_matches('@');
+        if let Some(peer) = self.peers().by_username(username).filter(|peer| !peer.min) {
+            return Ok(Some(peer.clone()));
+        }
+        let request = functions::contacts::ResolveUsername {
+            username: username.to_owned(),
+            referer: None,
+        };
+        match self.invoke(&request).await {
+            Ok(enums::contacts::ResolvedPeer::ResolvedPeer(resolved)) => {
+                Ok(self.cached_peer(PeerId::from_peer(&resolved.peer)))
+            }
+            Err(Error::Rpc(error)) if error.is("USERNAME_NOT_OCCUPIED") || error.is("USERNAME_INVALID") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Finds a user by phone number. Asks the server only when the cache
+    /// doesn't know it. `None` when the number has no account, or its owner
+    /// doesn't let others find them by it.
+    pub async fn resolve_phone(&self, phone: &str) -> Result<Option<CachedPeer>, Error> {
+        if let Some(peer) = self.peers().by_phone(phone).filter(|peer| !peer.min) {
+            return Ok(Some(peer.clone()));
+        }
+        let phone: String = phone.chars().filter(char::is_ascii_digit).collect();
+        match self.invoke(&functions::contacts::ResolvePhone { phone }).await {
+            Ok(enums::contacts::ResolvedPeer::ResolvedPeer(resolved)) => {
+                Ok(self.cached_peer(PeerId::from_peer(&resolved.peer)))
+            }
+            Err(Error::Rpc(error)) if error.is("PHONE_NOT_OCCUPIED") || error.is("PHONE_NUMBER_INVALID") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The signed-in account.
+    pub async fn get_me(&self) -> Result<enums::User, Error> {
+        let request = functions::users::GetUsers {
+            id: vec![enums::InputUser::InputUserSelf],
+        };
+        self.invoke(&request)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(Error::Unexpected("no user in the answer to users.getUsers"))
     }
 
     /// Closes the connection. The next request opens it again.

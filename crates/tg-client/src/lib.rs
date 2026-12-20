@@ -26,11 +26,13 @@ mod client;
 pub mod connection;
 pub mod dc;
 mod errors;
+pub mod peers;
 mod sender;
 mod session;
 mod updates;
 
 pub use client::{Client, Config, LoginToken, PasswordToken, SignInError, TransportKind};
 pub use errors::{Error, RpcError};
+pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};
 pub use session::SessionData;
 pub use updates::{Update, UpdateState};

@@ -250,6 +250,7 @@ impl Client {
         state.session.updates = None;
         state.sender = None;
         drop(state);
+        *self.peers() = crate::peers::PeerCache::new();
         self.restart_updates();
         result.map(drop)
     }
@@ -265,9 +266,15 @@ impl Client {
     async fn signed_in(&self, user: enums::User) -> enums::User {
         if let enums::User::User(signed_in) = &user {
             let mut state = self.inner.state.lock().await;
-            state.session.user_id = Some(signed_in.id);
+            let previous = state.session.user_id.replace(signed_in.id);
             state.session.bot = signed_in.bot;
             drop(state);
+            // Access hashes belong to an account, so another account's are no use.
+            if previous.is_some_and(|previous| previous != signed_in.id) {
+                let mut peers = self.peers();
+                *peers = crate::peers::PeerCache::new();
+                peers.add_user(&user);
+            }
             self.restart_updates();
         }
         user

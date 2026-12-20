@@ -6,6 +6,9 @@
 //! - `enums`: one enum per boxed type, with a variant per constructor.
 //! - `functions`: one struct per function, implementing `RemoteCall`.
 //!
+//! Every struct and enum also implements `crate::CollectPeers`, which finds
+//! the users and chats inside a value (see [`Config::peers`]).
+//!
 //! The generated code refers to the runtime traits at `crate::` and to its own
 //! items below [`Config::root`].
 
@@ -25,6 +28,9 @@ pub struct Config {
     pub string_as_bytes: bool,
     /// Emit `pub const LAYER: i32`.
     pub layer: Option<i32>,
+    /// Boxed types that `CollectPeers` reports, each with the method of
+    /// `crate::PeerSink` that receives it: `("User", "user")`.
+    pub peers: Vec<(String, String)>,
 }
 
 const OPTION: &str = "::core::option::Option";
@@ -102,6 +108,8 @@ struct Context<'a> {
     contains: HashMap<String, HashSet<String>>,
     /// The enum variant of each constructor, keyed by the constructor's full name.
     variants: HashMap<String, String>,
+    /// The boxed types whose values can hold a peer, through any field.
+    bearing: HashSet<String>,
 }
 
 impl<'a> Context<'a> {
@@ -121,10 +129,84 @@ impl<'a> Context<'a> {
             ctor_by_name,
             contains: HashMap::new(),
             variants: HashMap::new(),
+            bearing: HashSet::new(),
         };
         ctx.contains = ctx.inline_containment();
         ctx.variants = ctx.variant_names();
+        ctx.bearing = ctx.peer_bearing();
         ctx
+    }
+
+    /// The boxed type that a field of type `ty` refers to, through vectors too.
+    fn referenced(&self, ty: &Type) -> Option<String> {
+        if ty.generic_ref || builtin(ty, self.config).is_some() {
+            return None;
+        }
+        if let Some(arg) = &ty.generic_arg {
+            return self.referenced(arg);
+        }
+        if ty.bare {
+            return self.ctor_by_name.get(&ty.full_name()).map(|d| d.ty.full_name());
+        }
+        Some(ty.full_name())
+    }
+
+    /// Whether a field of this type can hold a peer.
+    fn field_bears(&self, ty: &Type) -> bool {
+        !is_true(ty) && self.referenced(ty).is_some_and(|target| self.bearing.contains(&target))
+    }
+
+    fn peer_bearing(&self) -> HashSet<String> {
+        let mut bearing: HashSet<String> = self
+            .config
+            .peers
+            .iter()
+            .map(|(name, _)| name.clone())
+            .filter(|name| self.ctors_by_type.contains_key(name))
+            .collect();
+        loop {
+            let mut grew = false;
+            for (name, ctors) in &self.ctors_by_type {
+                if bearing.contains(name) {
+                    continue;
+                }
+                let bears = ctors.iter().any(|def| {
+                    def.params.iter().any(|param| match &param.ty {
+                        ParameterType::Normal { ty, .. } => {
+                            !is_true(ty) && self.referenced(ty).is_some_and(|target| bearing.contains(&target))
+                        }
+                        ParameterType::Flags => false,
+                    })
+                });
+                if bears {
+                    bearing.insert(name.clone());
+                    grew = true;
+                }
+            }
+            if !grew {
+                return bearing;
+            }
+        }
+    }
+
+    /// The sink method for a boxed type that is a peer itself.
+    fn sink_method(&self, type_name: &str) -> Option<&str> {
+        self.config
+            .peers
+            .iter()
+            .find(|(name, _)| name == type_name)
+            .map(|(_, method)| method.as_str())
+    }
+
+    /// The fields of a constructor that can hold a peer.
+    fn bearing_fields(&self, def: &Definition) -> Vec<String> {
+        def.params
+            .iter()
+            .filter_map(|param| match &param.ty {
+                ParameterType::Normal { ty, .. } if self.field_bears(ty) => Some(field_name(&param.name)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The boxed type that a field of type `ty` stores inline, if any. Builtins
@@ -424,6 +506,25 @@ impl<'a> Context<'a> {
         self.write_deserialize_body(out, def);
         out.push_str("    }\n}\n");
 
+        let fields = self.bearing_fields(def);
+        if fields.is_empty() {
+            writeln!(out, "impl crate::CollectPeers for {name} {{}}").unwrap();
+        } else {
+            writeln!(
+                out,
+                "impl crate::CollectPeers for {name} {{\n    fn collect_peers(&self, __sink: &mut dyn crate::PeerSink) {{"
+            )
+            .unwrap();
+            for field in fields {
+                writeln!(
+                    out,
+                    "        crate::CollectPeers::collect_peers(&self.{field}, __sink);"
+                )
+                .unwrap();
+            }
+            out.push_str("    }\n}\n");
+        }
+
         let enum_path = self.enum_path(&def.ty);
         let variant = &self.variants[&def.full_name()];
         let convert = if has_fields {
@@ -481,6 +582,33 @@ impl<'a> Context<'a> {
             }
         }
         out.push_str("        }\n    }\n}\n");
+
+        if let Some(method) = self.sink_method(type_name) {
+            writeln!(
+                out,
+                "impl crate::CollectPeers for {name} {{\n    fn collect_peers(&self, __sink: &mut dyn crate::PeerSink) {{\n        __sink.{method}(self);\n    }}\n}}"
+            )
+            .unwrap();
+        } else if self.bearing.contains(type_name) {
+            writeln!(
+                out,
+                "impl crate::CollectPeers for {name} {{\n    fn collect_peers(&self, __sink: &mut dyn crate::PeerSink) {{\n        match self {{"
+            )
+            .unwrap();
+            for def in ctors {
+                if !self.bearing_fields(def).is_empty() {
+                    let variant = &self.variants[&def.full_name()];
+                    writeln!(
+                        out,
+                        "            Self::{variant}(__x) => crate::CollectPeers::collect_peers(__x, __sink),"
+                    )
+                    .unwrap();
+                }
+            }
+            out.push_str("            #[allow(unreachable_patterns)]\n            _ => {}\n        }\n    }\n}\n");
+        } else {
+            writeln!(out, "impl crate::CollectPeers for {name} {{}}").unwrap();
+        }
 
         writeln!(
             out,
@@ -664,7 +792,41 @@ mod tests {
             root: "crate".into(),
             string_as_bytes: false,
             layer: Some(1),
+            peers: vec![("User".into(), "user".into())],
         }
+    }
+
+    #[test]
+    fn peers_are_found_through_any_field() {
+        let schema = parse_schema(
+            "user#00000001 id:long = User;\n\
+             box#00000002 flags:# one:flags.0?User many:Vector<User> n:int = Box;\n\
+             nothing#00000003 n:int = Nothing;\n\
+             outer#00000004 inner:Box other:Nothing = Outer;\n\
+             outerEmpty#00000005 = Outer;\n",
+        )
+        .unwrap();
+        let code = generate(&schema.definitions, &config());
+        assert!(code.contains("        __sink.user(self);"), "{code}");
+        assert!(
+            code.contains("crate::CollectPeers::collect_peers(&self.one, __sink);"),
+            "{code}"
+        );
+        assert!(
+            code.contains("crate::CollectPeers::collect_peers(&self.many, __sink);"),
+            "{code}"
+        );
+        assert!(!code.contains("collect_peers(&self.n,"), "{code}");
+        assert!(
+            code.contains("crate::CollectPeers::collect_peers(&self.inner, __sink);"),
+            "{code}"
+        );
+        assert!(!code.contains("collect_peers(&self.other,"), "{code}");
+        assert!(code.contains("impl crate::CollectPeers for Nothing {}"), "{code}");
+        assert!(
+            code.contains("Self::Outer(__x) => crate::CollectPeers::collect_peers(__x, __sink),"),
+            "{code}"
+        );
     }
 
     #[test]
