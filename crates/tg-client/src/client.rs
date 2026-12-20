@@ -22,6 +22,7 @@ mod boosts;
 mod bots;
 mod business;
 mod chat_settings;
+mod chat_tools;
 mod chats;
 mod checklists;
 mod contacts;
@@ -47,6 +48,7 @@ pub use auth::{LoginToken, PasswordToken, SignInError};
 pub use boosts::{BoostIter, BoostStatus, MyBoost};
 pub use bots::{CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
 pub use chat_settings::SendAs;
+pub use chat_tools::{Draft, ReportResult, SavedDialog, SavedDialogIter};
 pub use chats::{
     AdminRights, ChatInfo, Dialog, DialogIter, FullChat, Member, MemberFilter, MemberIter, MemberStatus, Permissions,
 };

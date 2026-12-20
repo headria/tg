@@ -132,6 +132,14 @@ impl Message {
         }
     }
 
+    /// In Saved Messages, the chat that the message was saved from.
+    pub fn saved_from(&self) -> Option<PeerId> {
+        match &self.raw {
+            enums::Message::Message(m) => m.saved_peer_id.as_ref().map(PeerId::from_peer),
+            _ => None,
+        }
+    }
+
     pub fn media(&self) -> Option<&enums::MessageMedia> {
         match &self.raw {
             enums::Message::Message(m) => m.media.as_ref(),
@@ -447,7 +455,7 @@ impl InputMessage {
         self.media(poll.into_media())
     }
 
-    fn input_reply_to(&self) -> Option<enums::InputReplyTo> {
+    pub(super) fn input_reply_to(&self) -> Option<enums::InputReplyTo> {
         if self.reply_to.is_none() && self.topic.is_none() {
             return None;
         }
