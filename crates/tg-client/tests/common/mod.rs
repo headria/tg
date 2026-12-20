@@ -1,6 +1,10 @@
 //! A data centre that the tests play, on loopback.
 #![allow(dead_code)]
 
+pub mod password;
+#[allow(unused_imports)]
+pub use password::PasswordServer;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicI64, Ordering};

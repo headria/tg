@@ -8,7 +8,6 @@ use num_bigint::BigUint;
 
 use common::*;
 use tg_client::{Client, SignInError};
-use tg_crypto::{sha256, srp};
 use tg_tl::{enums, functions, types, Cursor, Deserializable, Identifiable, Serializable};
 
 const BOT_TOKEN: &str = "123456:test-token";
@@ -16,7 +15,6 @@ const PHONE: &str = "+999661234567";
 const CODE_HASH: &str = "c0de-hash";
 const CODE: &str = "12345";
 const PASSWORD: &str = "hunter2";
-const G: i32 = 3;
 
 /// A `user` with an id, a first name, and whether it is a bot and the session's own.
 fn user(id: i64, bot: bool) -> Vec<u8> {
@@ -71,116 +69,12 @@ fn state_or_unregistered(signed_in: bool) -> Action {
     }
 }
 
-fn prime() -> Vec<u8> {
-    let text = include_str!("../../tg-crypto/testdata/dh_test_prime.hex").trim();
-    (0..text.len() / 2)
-        .map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).unwrap())
-        .collect()
-}
-
-fn pad(number: &BigUint) -> Vec<u8> {
-    let bytes = number.to_bytes_be();
-    let mut out = vec![0u8; 256 - bytes.len()];
-    out.extend_from_slice(&bytes);
-    out
-}
-
-/// The server's side of the password check. It knows only the verifier,
-/// never the password.
-struct PasswordServer {
-    salt1: Vec<u8>,
-    salt2: Vec<u8>,
-    p: BigUint,
-    verifier: BigUint,
-    b: BigUint,
-    srp_id: i64,
-}
-
-impl PasswordServer {
-    fn new(password: &str) -> Self {
-        let (salt1, salt2): (Vec<u8>, Vec<u8>) = ((1..=40).collect(), (50..82).collect());
-        let hash = srp::password_hash(password.as_bytes(), &salt1, &salt2);
-        let prime = prime();
-        Self {
-            verifier: BigUint::from_bytes_be(&srp::verifier(G, &prime, &hash)),
-            p: BigUint::from_bytes_be(&prime),
-            salt1,
-            salt2,
-            b: BigUint::from_bytes_be(&[0x5b; 256]),
-            srp_id: 1,
-        }
-    }
-
-    fn k(&self) -> BigUint {
-        BigUint::from_bytes_be(&sha256(&[&pad(&self.p), &pad(&BigUint::from(G as u32))]))
-    }
-
-    fn g_b(&self) -> Vec<u8> {
-        let g = BigUint::from(G as u32);
-        pad(&((self.k() * &self.verifier + g.modpow(&self.b, &self.p)) % &self.p))
-    }
-
-    fn algo(&self) -> enums::PasswordKdfAlgo {
-        types::PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow {
-            salt1: self.salt1.clone(),
-            salt2: self.salt2.clone(),
-            g: G,
-            p: pad(&self.p),
-        }
-        .into()
-    }
-
-    /// The answer to `account.getPassword`.
-    fn password(&self) -> Vec<u8> {
-        enums::account::Password::from(types::account::Password {
-            has_recovery: false,
-            has_secure_values: false,
-            has_password: true,
-            current_algo: Some(self.algo()),
-            srp_b: Some(self.g_b()),
-            srp_id: Some(self.srp_id),
-            hint: Some("the usual".into()),
-            email_unconfirmed_pattern: None,
-            new_algo: self.algo(),
-            new_secure_algo: enums::SecurePasswordKdfAlgo::Unknown,
-            secure_random: vec![1; 32],
-            pending_reset_date: None,
-            login_email_pattern: None,
-        })
-        .to_bytes()
-    }
-
-    /// Checks `auth.checkPassword`, as the server would.
-    fn check(&self, call: &Call) -> Action {
-        let enums::InputCheckPasswordSRP::InputCheckPasswordSRP(input) =
-            enums::InputCheckPasswordSRP::deserialize(&mut fields(call)).unwrap()
-        else {
-            return Action::Error(400, "PASSWORD_HASH_INVALID");
-        };
-        if input.srp_id != self.srp_id {
-            return Action::Error(400, "SRP_ID_INVALID");
-        }
-        let g_a = BigUint::from_bytes_be(&input.a);
-        let g_b = self.g_b();
-        let u = BigUint::from_bytes_be(&sha256(&[&pad(&g_a), &g_b]));
-        let s_b = (&g_a * self.verifier.modpow(&u, &self.p)).modpow(&self.b, &self.p);
-        let mut mixed = sha256(&[&pad(&self.p)]);
-        for (mixed, byte) in mixed.iter_mut().zip(sha256(&[&pad(&BigUint::from(G as u32))])) {
-            *mixed ^= byte;
-        }
-        let expected = sha256(&[
-            &mixed,
-            &sha256(&[&self.salt1]),
-            &sha256(&[&self.salt2]),
-            &pad(&g_a),
-            &g_b,
-            &sha256(&[&pad(&s_b)]),
-        ]);
-        if input.m1 == expected {
-            Action::Result(authorization(user(1000, false)))
-        } else {
-            Action::Error(400, "PASSWORD_HASH_INVALID")
-        }
+/// Checks `auth.checkPassword`, as the server would.
+fn check(server: &PasswordServer, call: &Call) -> Action {
+    let input = enums::InputCheckPasswordSRP::deserialize(&mut fields(call)).unwrap();
+    match server.verify(&input) {
+        Ok(()) => Action::Result(authorization(user(1000, false))),
+        Err(name) => Action::Error(400, name),
     }
 }
 
@@ -270,9 +164,11 @@ async fn user_dc(password: Option<Arc<Mutex<PasswordServer>>>) -> FakeDc {
                 vec![Action::Result(authorization(user(1000, false)))]
             }
         } else if call.is::<functions::account::GetPassword>() {
-            vec![Action::Result(password.as_ref().unwrap().lock().unwrap().password())]
+            vec![Action::Result(
+                password.as_ref().unwrap().lock().unwrap().password().to_bytes(),
+            )]
         } else if call.is::<functions::auth::CheckPassword>() {
-            vec![password.as_ref().unwrap().lock().unwrap().check(call)]
+            vec![check(&password.as_ref().unwrap().lock().unwrap(), call)]
         } else if call.is::<functions::auth::LogOut>() {
             let logged_out: enums::auth::LoggedOut = types::auth::LoggedOut {
                 future_auth_token: None,

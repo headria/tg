@@ -53,7 +53,7 @@ impl LoginToken {
 /// What [`Client::check_password`] needs: the account's password parameters.
 #[derive(Clone)]
 pub struct PasswordToken {
-    password: Box<types::account::Password>,
+    pub(super) password: Box<types::account::Password>,
 }
 
 impl PasswordToken {
@@ -255,7 +255,7 @@ impl Client {
         result.map(drop)
     }
 
-    async fn password_token(&self) -> Result<PasswordToken, Error> {
+    pub(super) async fn password_token(&self) -> Result<PasswordToken, Error> {
         let enums::account::Password::Password(password) = self.invoke(&functions::account::GetPassword {}).await?;
         Ok(PasswordToken {
             password: Box::new(password),
@@ -263,7 +263,7 @@ impl Client {
     }
 
     /// Remembers who the session is signed in as.
-    async fn signed_in(&self, user: enums::User) -> enums::User {
+    pub(super) async fn signed_in(&self, user: enums::User) -> enums::User {
         if let enums::User::User(signed_in) = &user {
             let mut state = self.inner.state.lock().await;
             let previous = state.session.user_id.replace(signed_in.id);
@@ -283,7 +283,7 @@ impl Client {
 
 /// The SRP answer to the server's parameters, off the async threads: the
 /// password hash takes a hundred thousand rounds.
-async fn compute_proof(
+pub(super) async fn compute_proof(
     password: types::account::Password,
     secret: Vec<u8>,
 ) -> Result<enums::InputCheckPasswordSRP, SignInError> {

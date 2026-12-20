@@ -47,8 +47,9 @@ pub use client::{
     AdminRights, AnswerVotes, CallbackAnswer, ChatInfo, Client, CommandScope, Config, Contact, Dialog, DialogIter,
     Download, FileLocation, FullChat, InlineAnswer, InlineArticle, InlineResult, InlineResults, InputMessage,
     InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, LoginToken, Member, MemberFilter,
-    MemberIter, MemberStatus, Message, MessageIter, NewContact, NewPoll, PasswordToken, Permissions, PollResults,
-    Reaction, ReactionCount, Revoked, SignInError, Topic, TopicEdit, TopicIter, TransportKind, UserStatus,
+    MemberIter, MemberStatus, Message, MessageIter, NewContact, NewPoll, PasswordSet, PasswordToken, Permissions,
+    PollResults, QrLogin, Reaction, ReactionCount, Revoked, Session, SignInError, Topic, TopicEdit, TopicIter,
+    TransportKind, UserStatus,
 };
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;

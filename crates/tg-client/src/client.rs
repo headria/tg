@@ -16,6 +16,7 @@ use tg_mtproto::{authentication, plain, MsgIdGenerator};
 use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, RemoteCall, Serializable};
 
 pub use crate::connection::TransportKind;
+mod account;
 mod auth;
 mod bots;
 mod chats;
@@ -26,6 +27,7 @@ mod messages;
 mod polls;
 mod topics;
 
+pub use account::{PasswordSet, QrLogin, Session};
 pub use auth::{LoginToken, PasswordToken, SignInError};
 pub use bots::{CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
 pub use chats::{
