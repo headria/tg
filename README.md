@@ -50,8 +50,22 @@ can be used by implementing `storage::Storage`.
 
 ## What is next
 
-Measured against Kurigram's methods and the Layer 237 schema, nothing is
-missing for an account or a bot. Left out on purpose:
+Measured against the requests Kurigram's methods send, what is still missing:
+
+1. Bots: ephemeral messages, profile and message widgets, guest chat and
+   join request answers, and managing other bots (creating them, their
+   tokens and access settings).
+2. Chats: deleting members' reactions, member tags, personal channel
+   history, theme backdrops, peer settings, pinned dialogs and direct
+   message chats by id; contact notes; pinning forum topics through
+   `channels`.
+3. Payments: Star subscriptions (changing, cancelling and renewing them),
+   deleting gifts, upgrade previews and variants, and unique gift values.
+4. Story reactions, suggesting a birthday, setting an old photo as the
+   profile photo, phone number verification codes.
+5. Takeout sessions and the `invokeWith…` wrappers.
+
+Left out on purpose:
 
 1. Taking part in group calls with sound and video, which needs WebRTC.
 2. Making, backing up and exporting the TON wallet's keys, and signing its
