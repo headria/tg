@@ -18,10 +18,13 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 pub use crate::connection::TransportKind;
 mod account;
 mod auth;
+mod boosts;
 mod bots;
+mod business;
 mod chats;
 mod contacts;
 mod files;
+mod folder_links;
 mod folders;
 mod invites;
 mod message_tools;
@@ -35,12 +38,14 @@ mod topics;
 
 pub use account::{PasswordSet, QrLogin, Session};
 pub use auth::{LoginToken, PasswordToken, SignInError};
+pub use boosts::{BoostIter, BoostStatus, MyBoost};
 pub use bots::{CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
 pub use chats::{
     AdminRights, ChatInfo, Dialog, DialogIter, FullChat, Member, MemberFilter, MemberIter, MemberStatus, Permissions,
 };
 pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
+pub use folder_links::{FolderLink, FolderLinkInfo};
 pub use folders::Folder;
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
 pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
@@ -217,6 +222,8 @@ impl fmt::Debug for Config {
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
+    /// The business connection that this clone's requests go through.
+    business: Option<Arc<business::Target>>,
 }
 
 struct Inner {
@@ -237,6 +244,8 @@ struct Inner {
     saved: Mutex<Option<SessionData>>,
     /// The CDN data centres' keys and addresses, once asked for.
     cdn: Mutex<Cdn>,
+    /// The data centre of each business connection seen, by its id.
+    business_dcs: std::sync::Mutex<HashMap<String, i32>>,
 }
 
 /// What it takes to connect to a CDN data centre.
@@ -310,7 +319,9 @@ impl Client {
                 storage: std::sync::OnceLock::new(),
                 saved: Mutex::new(None),
                 cdn: Mutex::new(Cdn::default()),
+                business_dcs: std::sync::Mutex::new(HashMap::new()),
             }),
+            business: None,
         };
         client.sender().await?;
         Ok(client)
@@ -337,7 +348,7 @@ impl Client {
                 loop {
                     sleep(interval).await;
                     let Some(inner) = weak.upgrade() else { break };
-                    let client = Client { inner };
+                    let client = Client { inner, business: None };
                     if let Err(error) = client.save_if_changed().await {
                         eprintln!("tg-client: {error}");
                     }
@@ -397,13 +408,25 @@ impl Client {
     /// [`invoke`](Self::invoke) for a request that is already serialized.
     /// Returns the serialized result.
     pub async fn invoke_serialized(&self, body: Vec<u8>) -> Result<Vec<u8>, Error> {
+        match &self.business {
+            // Boxed: the business path comes back here to sign in on its data centre.
+            Some(target) => Box::pin(self.invoke_for_business(target, body)).await,
+            None => self.invoke_serialized_here(body, true).await,
+        }
+    }
+
+    /// Runs a request on the data centre that requests go to; with
+    /// `take_updates`, the updates in its answer are handled as updates.
+    async fn invoke_serialized_here(&self, body: Vec<u8>, take_updates: bool) -> Result<Vec<u8>, Error> {
         let mut attempt = 0;
         loop {
             attempt += 1;
             let (sender, dc_id) = self.sender().await?;
             let error = match sender.invoke(body.clone(), true).await {
                 Ok(result) => {
-                    self.take_updates_from(&result);
+                    if take_updates {
+                        self.take_updates_from(&result);
+                    }
                     return Ok(result);
                 }
                 Err(error) => error,
@@ -569,6 +592,10 @@ impl Client {
     /// An update that this client made up from a request's answer, such as
     /// a deletion's place in the sequence, to go in order with the rest.
     pub(crate) fn feed_update(&self, update: enums::Update, date: i32) {
+        if self.business.is_some() {
+            // The business account's updates, not this one's.
+            return;
+        }
         let short = tg_tl::types::UpdateShort { update, date }.into();
         let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(short)));
     }
@@ -576,6 +603,9 @@ impl Client {
     /// Updates that came inside a request's answer rather than as it,
     /// such as those of `messages.invitedUsers`.
     pub(crate) fn feed_updates(&self, updates: enums::Updates) {
+        if self.business.is_some() {
+            return;
+        }
         let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(updates)));
     }
 

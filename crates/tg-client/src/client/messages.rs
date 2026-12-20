@@ -562,8 +562,14 @@ pub(super) fn random_id() -> i64 {
 pub(super) fn sent_messages(updates: &[enums::Update], random_ids: &[i64]) -> Vec<Option<Message>> {
     let mut ids = HashMap::new();
     let mut messages = HashMap::new();
+    // Sent for a business account, they come in order, maybe without ids.
+    let mut business = Vec::new();
     for update in updates {
         match update {
+            enums::Update::BotNewBusinessMessage(update) => {
+                messages.insert(Message::from(update.message.clone()).id(), &update.message);
+                business.push(&update.message);
+            }
             enums::Update::MessageID(update) => {
                 ids.insert(update.random_id, update.id);
             }
@@ -581,9 +587,13 @@ pub(super) fn sent_messages(updates: &[enums::Update], random_ids: &[i64]) -> Ve
     }
     random_ids
         .iter()
-        .map(|random_id| {
-            let id = ids.get(random_id)?;
-            Some(Message::from((*messages.get(id)?).clone()))
+        .enumerate()
+        .map(|(n, random_id)| {
+            let message = match ids.get(random_id) {
+                Some(id) => messages.get(id)?,
+                None => business.get(n)?,
+            };
+            Some(Message::from((*message).clone()))
         })
         .collect()
 }
@@ -1442,5 +1452,32 @@ mod tests {
             .map(|message| message.map(|message| message.id()))
             .collect();
         assert_eq!(found, vec![Some(10), Some(11), None]);
+    }
+
+    #[test]
+    fn messages_sent_for_a_business_account_are_found_in_order() {
+        let business = |id: i32| -> enums::Update {
+            types::UpdateBotNewBusinessMessage {
+                connection_id: "conn".into(),
+                message: types::MessageEmpty { id, peer_id: None }.into(),
+                reply_to_message: None,
+                qts: 0,
+            }
+            .into()
+        };
+        let ids = |updates: &[enums::Update], random_ids: &[i64]| -> Vec<Option<i32>> {
+            sent_messages(updates, random_ids)
+                .into_iter()
+                .map(|message| message.map(|message| message.id()))
+                .collect()
+        };
+        assert_eq!(ids(&[business(7), business(8)], &[1, 2, 3]), [Some(7), Some(8), None]);
+        // With ids, they go by them.
+        let updates = [
+            types::UpdateMessageID { id: 8, random_id: 1 }.into(),
+            business(7),
+            business(8),
+        ];
+        assert_eq!(ids(&updates, &[1]), [Some(8)]);
     }
 }
