@@ -24,6 +24,7 @@ mod contacts;
 mod files;
 mod folders;
 mod invites;
+mod message_tools;
 mod messages;
 mod payments;
 mod polls;
@@ -42,6 +43,7 @@ pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
 pub use folders::Folder;
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
+pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
 pub use messages::{InputMessage, Message, MessageIter};
 pub use payments::{
     Gift, GiftOptions, GiftRef, InvoiceRef, NewInvoice, OrderInfo, SavedGift, SavedGiftIter, ShippingAddress,

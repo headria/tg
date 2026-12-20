@@ -1046,6 +1046,18 @@ impl Client {
         )
     }
 
+    /// A thread's messages, newest first: the replies to a message, or
+    /// the comments on a channel post (by the post's id in the channel).
+    pub fn replies(&self, chat: PeerId, message_id: i32) -> MessageIter {
+        MessageIter::new(self, Source::Replies { chat, message_id })
+    }
+
+    /// The messages in a chat (or one forum topic) that mention this
+    /// account and that it hasn't read, newest first.
+    pub fn unread_mentions(&self, chat: PeerId, topic: Option<i32>) -> MessageIter {
+        MessageIter::new(self, Source::UnreadMentions { chat, topic })
+    }
+
     /// The messages in all of this account's chats that contain some text,
     /// newest first.
     pub fn search_global(&self, query: &str) -> MessageIter {
@@ -1156,6 +1168,16 @@ enum Source {
         /// Where the last page ended, as the server says.
         offset_rate: i32,
         offset_peer: enums::InputPeer,
+    },
+    /// A thread: a message's replies, or a channel post's comments.
+    Replies {
+        chat: PeerId,
+        message_id: i32,
+    },
+    /// Messages that mention this account and that it hasn't read.
+    UnreadMentions {
+        chat: PeerId,
+        topic: Option<i32>,
     },
 }
 
@@ -1281,6 +1303,34 @@ impl MessageIter {
                     max_id: 0,
                     min_id: 0,
                     hash: 0,
+                };
+                self.client.invoke(&request).await?
+            }
+            Source::Replies { chat, message_id } => {
+                let (chat, msg_id) = (*chat, *message_id);
+                let request = functions::messages::GetReplies {
+                    peer: self.peer(chat).await?,
+                    msg_id,
+                    offset_id: self.offset_id,
+                    offset_date: 0,
+                    add_offset: 0,
+                    limit: limit as i32,
+                    max_id: 0,
+                    min_id: 0,
+                    hash: 0,
+                };
+                self.client.invoke(&request).await?
+            }
+            Source::UnreadMentions { chat, topic } => {
+                let (chat, top_msg_id) = (*chat, *topic);
+                let request = functions::messages::GetUnreadMentions {
+                    peer: self.peer(chat).await?,
+                    top_msg_id,
+                    offset_id: self.offset_id,
+                    add_offset: 0,
+                    limit: limit as i32,
+                    max_id: 0,
+                    min_id: 0,
                 };
                 self.client.invoke(&request).await?
             }
