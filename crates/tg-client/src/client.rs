@@ -16,7 +16,9 @@ use tg_mtproto::{authentication, plain, MsgIdGenerator};
 use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, RemoteCall, Serializable};
 
 pub use crate::connection::TransportKind;
+pub use ai_tools::{Formatted, Rewrite, Rewritten, Tone, ToneEdit, ToneRef};
 mod account;
+mod ai_tools;
 mod app_config;
 mod auth;
 mod boosts;
