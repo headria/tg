@@ -10,8 +10,10 @@
 //!
 //! An MTProxy speaks MTProto's obfuscated transport, keyed with its secret,
 //! and forwards to the data centre that the first bytes name. A secret that
-//! starts with `dd` asks for random padding as well. Secrets that start
-//! with `ee`, which wrap the stream in imitation TLS, aren't supported.
+//! starts with `dd` asks for random padding as well. One that starts with
+//! `ee` names a domain after its key, and the stream is wrapped in imitation
+//! TLS to that domain (see [`tg_mtproto::fake_tls`]), so that it looks like
+//! a visit to a web site.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -38,8 +40,11 @@ pub enum Proxy {
     MtProxy {
         address: String,
         secret: [u8; 16],
-        /// The secret started with `dd`: packets are padded.
+        /// The secret started with `dd` or `ee`: packets are padded.
         padded: bool,
+        /// The domain that an `ee` secret names: the stream is wrapped in
+        /// imitation TLS to it.
+        domain: Option<String>,
     },
 }
 
@@ -57,10 +62,16 @@ impl fmt::Debug for Proxy {
                 .field("address", address)
                 .field("user", &login.as_ref().map(|(user, _)| user))
                 .finish_non_exhaustive(),
-            Self::MtProxy { address, padded, .. } => f
+            Self::MtProxy {
+                address,
+                padded,
+                domain,
+                ..
+            } => f
                 .debug_struct("MtProxy")
                 .field("address", address)
                 .field("padded", padded)
+                .field("fake_tls", &domain.is_some())
                 .finish_non_exhaustive(),
         }
     }
@@ -88,18 +99,28 @@ impl Proxy {
     /// An MTProxy, with its secret in hex or base64 as proxy links carry it.
     pub fn mtproxy(address: impl Into<String>, secret: &str) -> Result<Self, Error> {
         let bytes = decode_secret(secret).ok_or_else(|| invalid("the secret is neither hex nor base64"))?;
-        let (secret, padded) = match bytes.len() {
-            16 => (&bytes[..], false),
-            17 if bytes[0] == 0xdd => (&bytes[1..], true),
+        let (secret, padded, domain) = match bytes.len() {
+            16 => (&bytes[..], false, None),
+            17 if bytes[0] == 0xdd => (&bytes[1..], true, None),
             n if n > 17 && bytes[0] == 0xee => {
-                return Err(invalid("secrets that start with ee (imitation TLS) aren't supported"))
+                let domain = std::str::from_utf8(&bytes[17..])
+                    .ok()
+                    .filter(|domain| domain.len() <= 253)
+                    .filter(|domain| domain.bytes().all(|byte| byte.is_ascii_graphic()))
+                    .ok_or_else(|| invalid("the domain in an ee secret isn't a host name"))?;
+                (&bytes[1..17], true, Some(domain.to_owned()))
             }
-            _ => return Err(invalid("the secret is not 16 bytes, or dd and 16 bytes")),
+            _ => {
+                return Err(invalid(
+                    "the secret is not 16 bytes, dd and 16 bytes, or ee, 16 bytes and a domain",
+                ))
+            }
         };
         Ok(Self::MtProxy {
             address: address.into(),
             secret: secret.try_into().expect("16 bytes"),
             padded,
+            domain,
         })
     }
 
@@ -425,6 +446,7 @@ mod tests {
             address,
             secret,
             padded,
+            domain: None,
         } = Proxy::from_url(&format!("https://t.me/proxy?server=1.2.3.4&port=443&secret={hex}")).unwrap()
         else {
             panic!("not an MTProxy")
@@ -441,7 +463,24 @@ mod tests {
             Proxy::from_url("tg://socks?server=::1&port=9050&user=a&pass=b").unwrap(),
             Proxy::socks5("[::1]:9050").with_login("a", "b")
         );
-        assert!(Proxy::mtproxy("x:1", "ee00112233445566778899aabbccddeeff6578616d706c652e636f6d").is_err());
+        // ee, the key, then the domain: example.com.
+        let Proxy::MtProxy {
+            secret,
+            padded: true,
+            domain: Some(domain),
+            ..
+        } = Proxy::mtproxy("x:1", "ee00112233445566778899aabbccddeeff6578616d706c652e636f6d").unwrap()
+        else {
+            panic!("not an ee secret")
+        };
+        assert_eq!((secret[1], domain.as_str()), (0x11, "example.com"));
+        assert!(!format!(
+            "{:?}",
+            Proxy::mtproxy("x:1", "ee00112233445566778899aabbccddeeff6578616d706c652e636f6d").unwrap()
+        )
+        .contains("example"));
+        // Not a host name after the key.
+        assert!(Proxy::mtproxy("x:1", "ee00112233445566778899aabbccddeeff20ff").is_err());
         assert!(Proxy::mtproxy("x:1", "0011").is_err());
         assert!(Proxy::from_url("ftp://x").is_err());
         let printed = format!("{:?}", Proxy::socks5("h:1").with_login("me", "hunter2"));

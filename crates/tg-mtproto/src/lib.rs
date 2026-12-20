@@ -10,6 +10,7 @@
 //! - [`mtp`] decides what to send and what an incoming message means.
 
 pub mod authentication;
+pub mod fake_tls;
 pub mod msg_id;
 pub mod mtp;
 pub mod plain;

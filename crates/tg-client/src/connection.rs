@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use tg_mtproto::fake_tls::{self, Records};
 use tg_mtproto::transport::{
     Abridged, Full, Intermediate, Obfuscated, ObfuscatedFraming, PaddedIntermediate, Transport,
 };
@@ -155,12 +156,62 @@ impl Connector {
                 .map_err(|_| timed_out("connecting"))??,
         };
         stream.set_nodelay(true)?;
-        Ok(Connection::Tcp(TcpConnection {
+        let mut connection = TcpConnection {
             stream,
             transport,
             incoming: Vec::with_capacity(4096),
             outgoing: Vec::new(),
-        }))
+            tls: None,
+        };
+        if let Some(Proxy::MtProxy {
+            secret,
+            domain: Some(domain),
+            ..
+        }) = &self.proxy
+        {
+            let raw = timeout(
+                self.connect_timeout,
+                tls_handshake(&mut connection.stream, secret, domain),
+            )
+            .await
+            .map_err(|_| timed_out("the imitation TLS handshake"))??;
+            let mut tls = Tls {
+                records: Records::new(),
+                raw,
+                wrapped: Vec::new(),
+            };
+            // Whatever came along with the answer is the stream's start.
+            tls.records
+                .unwrap(&mut tls.raw, &mut connection.incoming)
+                .map_err(tls_error)?;
+            connection.transport.receive(&mut connection.incoming[..]);
+            connection.tls = Some(tls);
+        }
+        Ok(Connection::Tcp(connection))
+    }
+}
+
+fn tls_error(error: fake_tls::Error) -> Error {
+    Error::Proxy(error.to_string())
+}
+
+/// Opens imitation TLS to an MTProxy, and returns what came after its answer.
+async fn tls_handshake(stream: &mut TcpStream, key: &[u8; 16], domain: &str) -> Result<Vec<u8>, Error> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as u32);
+    let hello = fake_tls::client_hello(key, domain, now, &tg_crypto::random_array());
+    stream.write_all(&hello.bytes).await?;
+    let mut response = Vec::with_capacity(4096);
+    loop {
+        if let Some(end) = fake_tls::check_server_hello(key, &hello.random, &response).map_err(tls_error)? {
+            return Ok(response.split_off(end));
+        }
+        if stream.read_buf(&mut response).await? == 0 {
+            return Err(Error::Proxy(
+                "the proxy hung up during the imitation TLS handshake".into(),
+            ));
+        }
     }
 }
 
@@ -235,13 +286,30 @@ pub(crate) struct TcpConnection {
     /// Bytes that arrived and aren't a whole packet yet.
     incoming: Vec<u8>,
     outgoing: Vec<u8>,
+    /// The imitation TLS around the stream, through an `ee` MTProxy.
+    tls: Option<Tls>,
+}
+
+struct Tls {
+    records: Records,
+    /// Bytes that arrived and aren't a whole record yet.
+    raw: Vec<u8>,
+    wrapped: Vec<u8>,
 }
 
 impl TcpConnection {
     async fn send(&mut self, packet: &[u8]) -> Result<(), Error> {
         self.outgoing.clear();
         self.transport.pack(packet, &mut self.outgoing);
-        timeout(SEND_TIMEOUT, self.stream.write_all(&self.outgoing))
+        let bytes = match &mut self.tls {
+            Some(tls) => {
+                tls.wrapped.clear();
+                tls.records.wrap(&self.outgoing, &mut tls.wrapped);
+                &tls.wrapped
+            }
+            None => &self.outgoing,
+        };
+        timeout(SEND_TIMEOUT, self.stream.write_all(bytes))
             .await
             .map_err(|_| timed_out("sending"))??;
         Ok(())
@@ -256,8 +324,17 @@ impl TcpConnection {
             }
             // A read that is dropped before it completes has read nothing.
             let start = self.incoming.len();
-            if self.stream.read_buf(&mut self.incoming).await? == 0 {
+            let buffer = match &mut self.tls {
+                Some(tls) => &mut tls.raw,
+                None => &mut self.incoming,
+            };
+            if self.stream.read_buf(buffer).await? == 0 {
                 return Err(Error::Io(std::io::ErrorKind::UnexpectedEof.into()));
+            }
+            if let Some(tls) = &mut self.tls {
+                tls.records
+                    .unwrap(&mut tls.raw, &mut self.incoming)
+                    .map_err(tls_error)?;
             }
             self.transport.receive(&mut self.incoming[start..]);
         }
