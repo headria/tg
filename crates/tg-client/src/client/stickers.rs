@@ -147,7 +147,7 @@ impl NewSticker {
 
 /// A set by its short name, or by its `t.me/addstickers/…` or
 /// `t.me/addemoji/…` link.
-fn by_name(name: &str) -> enums::InputStickerSet {
+pub(super) fn by_name(name: &str) -> enums::InputStickerSet {
     let short_name = ["addstickers/", "addemoji/"]
         .iter()
         .find_map(|path| name.split_once(path).map(|(_, rest)| rest))
@@ -159,7 +159,7 @@ fn by_name(name: &str) -> enums::InputStickerSet {
     .into()
 }
 
-fn covered_sets(sets: &[enums::StickerSetCovered]) -> Vec<StickerSet> {
+pub(super) fn covered_sets(sets: &[enums::StickerSetCovered]) -> Vec<StickerSet> {
     sets.iter()
         .map(|covered| {
             StickerSet::from_raw(match covered {

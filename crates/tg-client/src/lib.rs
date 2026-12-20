@@ -73,6 +73,10 @@ pub use client::{
     WalletTransactionIter, WebApp, WebAppOptions, WorkHours, MINUTES_PER_WEEK, STARS,
 };
 pub use client::{
+    ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,
+    ReactionTag,
+};
+pub use client::{
     CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,
     SearchPosition, Transcription,
 };

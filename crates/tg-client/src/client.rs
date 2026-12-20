@@ -66,6 +66,11 @@ mod notifications;
 mod payment_forms;
 mod payments;
 mod polls;
+mod reaction_lists;
+pub use reaction_lists::{
+    ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,
+    ReactionTag,
+};
 mod privacy;
 mod profile;
 mod sponsored;
