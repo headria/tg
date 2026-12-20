@@ -30,6 +30,7 @@ mod ai_tools;
 mod app_config;
 mod auth;
 mod boosts;
+mod bot_extras;
 mod bots;
 mod business;
 mod business_settings;
@@ -71,6 +72,7 @@ pub use account::{PasswordSet, QrLogin, Session};
 pub use app_config::Json;
 pub use auth::{LoginToken, PasswordToken, SignInError, SignUpToken, TermsOfService};
 pub use boosts::{BoostIter, BoostStatus, MyBoost};
+pub use bot_extras::{EphemeralMessage, EphemeralOptions, JoinRequestAnswer, NewWidget};
 pub use bots::{BotInfo, CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
 pub use business_settings::{
     AwayMessage, AwaySchedule, BusinessChatLink, BusinessIntro, BusinessLocation, BusinessProfile, ConnectedBot,
