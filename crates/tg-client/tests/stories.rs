@@ -192,7 +192,17 @@ async fn fake() -> FakeDc {
             stories(pinned_page(request.offset_id, request.limit))
         } else if call.is::<functions::stories::GetStoriesArchive>() {
             let request = functions::stories::GetStoriesArchive::from_bytes(&call.query).unwrap();
-            stories(pinned_page(request.offset_id, request.limit))
+            let mut page = pinned_page(request.offset_id, request.limit);
+            // The newest page was deleted since.
+            if request.offset_id == 0 {
+                for story in &mut page {
+                    let enums::StoryItem::StoryItem(item) = story else {
+                        unreachable!()
+                    };
+                    *story = types::StoryItemDeleted { id: item.id }.into();
+                }
+            }
+            stories(page)
         } else if call.is::<functions::stories::GetAllStories>() {
             let request = functions::stories::GetAllStories::from_bytes(&call.query).unwrap();
             match (request.state.as_deref(), request.next) {
@@ -258,24 +268,25 @@ async fn fake() -> FakeDc {
                     ],
                     Some("x".to_owned()),
                 ),
+                // Only a repost since deleted.
                 "x" => (
-                    vec![
-                        types::StoryViewPublicRepost {
-                            blocked: false,
-                            blocked_my_stories_from: true,
-                            peer_id: club(),
-                            story: item(9, "again"),
-                        }
-                        .into(),
-                        // A repost since deleted.
-                        types::StoryViewPublicRepost {
-                            blocked: false,
-                            blocked_my_stories_from: false,
-                            peer_id: club(),
-                            story: types::StoryItemDeleted { id: 10 }.into(),
-                        }
-                        .into(),
-                    ],
+                    vec![types::StoryViewPublicRepost {
+                        blocked: false,
+                        blocked_my_stories_from: false,
+                        peer_id: club(),
+                        story: types::StoryItemDeleted { id: 10 }.into(),
+                    }
+                    .into()],
+                    Some("w".to_owned()),
+                ),
+                "w" => (
+                    vec![types::StoryViewPublicRepost {
+                        blocked: false,
+                        blocked_my_stories_from: true,
+                        peer_id: club(),
+                        story: item(9, "again"),
+                    }
+                    .into()],
                     Some("y".to_owned()),
                 ),
                 _ => (Vec::new(), Some("z".to_owned())),
@@ -524,14 +535,14 @@ async fn stories_are_listed() {
     while let Some(story) = archive.next().await.unwrap() {
         ids.push(story.id);
     }
-    assert_eq!(ids, [130, 129, 128, 127, 126]);
+    assert_eq!(ids, [125, 124, 123, 122, 121]);
     let pages = requests::<functions::stories::GetStoriesArchive>(&dc);
     assert_eq!(
         pages
             .iter()
             .map(|page| (page.offset_id, page.limit))
             .collect::<Vec<_>>(),
-        [(0, 5)]
+        [(0, 5), (126, 5)]
     );
 
     let feed = client.all_stories(false).await.unwrap();
@@ -659,11 +670,12 @@ async fn viewers_are_listed_and_stealth_mode_turned_on() {
         [
             ("", 100, 4, false, false),
             ("x", 100, 4, false, false),
+            ("w", 100, 4, false, false),
             ("y", 100, 4, false, false),
             ("", 1, 7, true, true)
         ]
     );
-    assert_eq!((pages[0].q.as_deref(), pages[3].q.as_deref()), (None, Some("ad")));
+    assert_eq!((pages[0].q.as_deref(), pages[4].q.as_deref()), (None, Some("ad")));
     assert_eq!(pages[0].peer, enums::InputPeer::InputPeerSelf);
 
     client.activate_stealth_mode(true, false).await.unwrap();

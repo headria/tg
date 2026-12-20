@@ -39,6 +39,7 @@ mod payments;
 mod polls;
 mod privacy;
 mod profile;
+mod stats;
 mod stickers;
 mod stories;
 mod topics;
@@ -70,6 +71,10 @@ pub use payments::{
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
 pub use privacy::{PrivacyKey, PrivacyRule};
 pub use profile::{Birthday, EmojiStatus, ProfileColor};
+pub use stats::{
+    ChannelStats, GroupStats, PostInteractions, PostStats, PublicForward, PublicForwardIter, StatsGraph, StatsValue,
+    TopAdmin, TopPoster,
+};
 pub use stickers::{FoundStickers, NewSticker, Sticker, StickerSet, StickerSetKind};
 pub use stories::{
     ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy, StoryViewer, StoryViewerIter,

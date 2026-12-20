@@ -629,7 +629,8 @@ impl StoryIter {
         if self.remaining == Some(0) {
             return Ok(None);
         }
-        if self.buffer.is_empty() && !self.done {
+        // A page can hold only entries that are skipped, such as deleted stories.
+        while self.buffer.is_empty() && !self.done {
             self.fetch().await?;
         }
         let story = self.buffer.pop_front();
@@ -789,7 +790,8 @@ impl StoryViewerIter {
         if self.remaining == Some(0) {
             return Ok(None);
         }
-        if self.buffer.is_empty() && !self.done {
+        // A page can hold only entries that are skipped, such as deleted stories.
+        while self.buffer.is_empty() && !self.done {
             self.fetch().await?;
         }
         let viewer = self.buffer.pop_front();
