@@ -34,6 +34,7 @@ mod bot_extras;
 mod bots;
 mod business;
 mod business_settings;
+mod chat_extras;
 mod chat_settings;
 mod chat_tools;
 mod chats;
@@ -78,6 +79,7 @@ pub use business_settings::{
     AwayMessage, AwaySchedule, BusinessChatLink, BusinessIntro, BusinessLocation, BusinessProfile, ConnectedBot,
     GreetingMessage, QuickReply, Recipients, ResolvedChatLink, Timezone, WorkHours, MINUTES_PER_WEEK,
 };
+pub use chat_extras::{PeerSettings, ThemeBackdrop};
 pub use chat_settings::SendAs;
 pub use chat_tools::{Draft, ReportResult, SavedDialog, SavedDialogIter};
 pub use chats::{

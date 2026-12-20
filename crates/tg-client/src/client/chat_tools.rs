@@ -231,7 +231,7 @@ impl Client {
     }
 }
 
-fn saved_dialogs(answer: enums::messages::SavedDialogs) -> (Vec<SavedDialog>, bool) {
+pub(super) fn saved_dialogs(answer: enums::messages::SavedDialogs) -> (Vec<SavedDialog>, bool) {
     let (dialogs, messages, whole) = match answer {
         enums::messages::SavedDialogs::SavedDialogs(answer) => (answer.dialogs, answer.messages, true),
         enums::messages::SavedDialogs::Slice(answer) => (answer.dialogs, answer.messages, false),
