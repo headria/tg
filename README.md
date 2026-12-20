@@ -50,7 +50,14 @@ can be used by implementing `storage::Storage`.
 
 ## What is next
 
-1. Kurigram parity, method by method: what is still missing.
+Measured against Kurigram's methods, what is still missing:
+
+1. Signing up and phone numbers: new accounts, codes sent again, changing the number, terms of service, the app config.
+2. Notification settings, top chats, and counts (dialogs, members, profile photos).
+3. Saved GIFs, message effects, screenshot notices, hashtag post search; hiding a chat's stories, whether stories can be posted, story views by id; ordering and turning off extra usernames.
+4. Bot profiles read back, owned bots, sticker set thumbnails and the account's own sets, gift codes, payment forms for any provider.
+5. Group calls: members.
+6. The newest features: profile music, polls that take new options, suggested posts, channel direct messages, gift auctions, crafting and offers, AI text tools, the newsfeed and the TON wallet.
 
 ## Building and testing
 
