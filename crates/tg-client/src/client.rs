@@ -18,9 +18,11 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 pub use crate::connection::TransportKind;
 mod auth;
 mod files;
+mod messages;
 
 pub use auth::{LoginToken, PasswordToken, SignInError};
 pub use files::{Download, FileLocation};
+pub use messages::{History, InputMessage, Message};
 
 use crate::connection::{Connection, Connector};
 use crate::peers::{CachedPeer, PeerCache, PeerId};
@@ -420,6 +422,13 @@ impl Client {
                 let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(updates)));
             }
         }
+    }
+
+    /// An update that this client made up from a request's answer, such as
+    /// a deletion's place in the sequence, to go in order with the rest.
+    pub(crate) fn feed_update(&self, update: enums::Update, date: i32) {
+        let short = tg_tl::types::UpdateShort { update, date }.into();
+        let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(short)));
     }
 
     /// The account changed: updates start over.

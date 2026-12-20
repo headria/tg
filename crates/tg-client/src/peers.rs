@@ -57,6 +57,15 @@ impl PeerId {
         }
     }
 
+    /// The peer as messages name it.
+    pub fn to_peer(self) -> enums::Peer {
+        match self {
+            Self::User(user_id) => types::PeerUser { user_id }.into(),
+            Self::Chat(chat_id) => types::PeerChat { chat_id }.into(),
+            Self::Channel(channel_id) => types::PeerChannel { channel_id }.into(),
+        }
+    }
+
     /// The bare id, without the kind of peer.
     pub fn id(self) -> i64 {
         match self {

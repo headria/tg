@@ -20,7 +20,9 @@
 //!
 //! It signs in as a bot or as a user, with a two-step verification password
 //! when the account has one, and delivers updates in order, fetching the ones
-//! that were missed. There is no file transfer yet.
+//! that were missed. It downloads and uploads files, and sends, edits,
+//! forwards, deletes and lists messages, with their formatting written as
+//! HTML or Markdown (see [`text`]).
 
 mod client;
 pub mod connection;
@@ -29,9 +31,13 @@ mod errors;
 pub mod peers;
 mod sender;
 mod session;
+pub mod text;
 mod updates;
 
-pub use client::{Client, Config, Download, FileLocation, LoginToken, PasswordToken, SignInError, TransportKind};
+pub use client::{
+    Client, Config, Download, FileLocation, History, InputMessage, LoginToken, Message, PasswordToken, SignInError,
+    TransportKind,
+};
 pub use errors::{Error, RpcError};
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};
 pub use session::SessionData;

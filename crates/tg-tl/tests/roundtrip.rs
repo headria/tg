@@ -163,3 +163,38 @@ fn errors() {
         Err(tg_tl::Error::UnexpectedEof)
     );
 }
+
+#[test]
+fn a_request_reads_back() {
+    let request = functions::messages::SendMessage {
+        no_webpage: true,
+        silent: false,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer: enums::InputPeer::InputPeerSelf,
+        reply_to: None,
+        message: "hello".into(),
+        random_id: 7,
+        reply_markup: None,
+        entities: Some(vec![types::MessageEntityBold { offset: 0, length: 5 }.into()]),
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+        rich_message: None,
+    };
+    let bytes = roundtrip(&request);
+    assert_eq!(
+        bytes[..4],
+        functions::messages::SendMessage::CONSTRUCTOR_ID.to_le_bytes()
+    );
+    // Another request's bytes are refused.
+    assert!(functions::messages::GetHistory::from_bytes(&bytes).is_err());
+}

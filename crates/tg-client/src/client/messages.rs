@@ -1,0 +1,1166 @@
+//! Messages: sending, editing, forwarding, deleting and reading them.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+
+use tg_tl::{enums, functions, types};
+
+use super::{Client, FileLocation};
+use crate::peers::{CachedPeer, PeerId};
+use crate::updates::{message_from_short, ShortFields};
+use crate::{text, Error};
+
+/// How many messages one request lists, deletes or fetches at most.
+const BATCH: usize = 100;
+
+/// A message, as it was received or sent.
+///
+/// The accessors read the message as Telegram gave it, in [`raw`](Self::raw).
+/// A service message (someone joined, the title changed and so on) has no
+/// text, and its [`action`](Self::action) says what happened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub raw: enums::Message,
+}
+
+impl From<enums::Message> for Message {
+    fn from(raw: enums::Message) -> Self {
+        Self { raw }
+    }
+}
+
+impl Message {
+    pub fn id(&self) -> i32 {
+        match &self.raw {
+            enums::Message::Empty(m) => m.id,
+            enums::Message::Message(m) => m.id,
+            enums::Message::Service(m) => m.id,
+        }
+    }
+
+    /// The chat that the message is in: the other user for a private chat.
+    /// An empty message (one that was deleted) may not say.
+    pub fn chat(&self) -> Option<PeerId> {
+        match &self.raw {
+            enums::Message::Empty(m) => m.peer_id.as_ref().map(PeerId::from_peer),
+            enums::Message::Message(m) => Some(PeerId::from_peer(&m.peer_id)),
+            enums::Message::Service(m) => Some(PeerId::from_peer(&m.peer_id)),
+        }
+    }
+
+    /// Who sent it: a user, or the channel for a channel's posts and for
+    /// those sent as the group. `None` for a message that this account
+    /// sent in a private chat, when the server leaves the sender out.
+    pub fn sender(&self) -> Option<PeerId> {
+        let (from, peer, out) = match &self.raw {
+            enums::Message::Empty(_) => return None,
+            enums::Message::Message(m) => (&m.from_id, &m.peer_id, m.out),
+            enums::Message::Service(m) => (&m.from_id, &m.peer_id, m.out),
+        };
+        match from {
+            Some(from) => Some(PeerId::from_peer(from)),
+            // In a private chat, the other side; in a channel, the channel.
+            None if !out => Some(PeerId::from_peer(peer)),
+            None => None,
+        }
+    }
+
+    /// When it was sent, in seconds since 1970.
+    pub fn date(&self) -> i32 {
+        match &self.raw {
+            enums::Message::Empty(_) => 0,
+            enums::Message::Message(m) => m.date,
+            enums::Message::Service(m) => m.date,
+        }
+    }
+
+    /// When it was last edited.
+    pub fn edit_date(&self) -> Option<i32> {
+        match &self.raw {
+            enums::Message::Message(m) => m.edit_date,
+            _ => None,
+        }
+    }
+
+    /// Whether this account sent it.
+    pub fn outgoing(&self) -> bool {
+        match &self.raw {
+            enums::Message::Empty(_) => false,
+            enums::Message::Message(m) => m.out,
+            enums::Message::Service(m) => m.out,
+        }
+    }
+
+    /// The text, or a media message's caption, without its formatting.
+    pub fn text(&self) -> &str {
+        match &self.raw {
+            enums::Message::Message(m) => &m.message,
+            _ => "",
+        }
+    }
+
+    /// The text's formatting.
+    pub fn entities(&self) -> &[enums::MessageEntity] {
+        match &self.raw {
+            enums::Message::Message(m) => m.entities.as_deref().unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    /// The text with its formatting, as HTML. See [`text`](crate::text).
+    pub fn html(&self) -> String {
+        text::to_html(self.text(), self.entities())
+    }
+
+    /// The text with its formatting, as Markdown. See [`text`](crate::text).
+    pub fn markdown(&self) -> String {
+        text::to_markdown(self.text(), self.entities())
+    }
+
+    /// The message that this one replies to, if it is in the same chat.
+    pub fn reply_to_message_id(&self) -> Option<i32> {
+        let reply_to = match &self.raw {
+            enums::Message::Message(m) => m.reply_to.as_ref(),
+            enums::Message::Service(m) => m.reply_to.as_ref(),
+            enums::Message::Empty(_) => None,
+        };
+        match reply_to? {
+            enums::MessageReplyHeader::MessageReplyHeader(header) if header.reply_to_peer_id.is_none() => {
+                header.reply_to_msg_id
+            }
+            _ => None,
+        }
+    }
+
+    pub fn media(&self) -> Option<&enums::MessageMedia> {
+        match &self.raw {
+            enums::Message::Message(m) => m.media.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The photo or file that the message carries, to download.
+    pub fn file(&self) -> Option<FileLocation> {
+        FileLocation::message(&self.raw)
+    }
+
+    /// The album that the message is part of: messages sent together share it.
+    pub fn grouped_id(&self) -> Option<i64> {
+        match &self.raw {
+            enums::Message::Message(m) => m.grouped_id,
+            _ => None,
+        }
+    }
+
+    /// What a service message says happened.
+    pub fn action(&self) -> Option<&enums::MessageAction> {
+        match &self.raw {
+            enums::Message::Service(m) => Some(&m.action),
+            _ => None,
+        }
+    }
+}
+
+/// A message to send: its text, its formatting, perhaps a photo or file,
+/// and how to send it.
+///
+/// ```
+/// use tg_client::InputMessage;
+///
+/// let message = InputMessage::html("<b>Hello</b>, world").reply_to(42).silent();
+/// assert_eq!(message.text, "Hello, world");
+/// ```
+///
+/// A plain `&str` or `String` is a message without formatting.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InputMessage {
+    pub text: String,
+    pub entities: Vec<enums::MessageEntity>,
+    pub media: Option<enums::InputMedia>,
+    /// The message to reply to, in the same chat.
+    pub reply_to: Option<i32>,
+    /// The forum topic to send in, by the id of the message that started it.
+    pub topic: Option<i32>,
+    /// Buttons, for bots.
+    pub reply_markup: Option<enums::ReplyMarkup>,
+    /// Sent without a sound.
+    pub silent: bool,
+    pub background: bool,
+    /// Sent without a preview of the first link.
+    pub no_webpage: bool,
+    /// Can't be forwarded or saved.
+    pub noforwards: bool,
+    /// The media is shown below the text.
+    pub invert_media: bool,
+    /// Clears the chat's draft.
+    pub clear_draft: bool,
+    /// Sent at this time, in seconds since 1970, rather than now.
+    pub schedule_date: Option<i32>,
+    /// Sent as a channel that this account owns, or as the group, rather than as itself.
+    pub send_as: Option<enums::InputPeer>,
+    /// A message effect, by id.
+    pub effect: Option<i64>,
+}
+
+impl From<&str> for InputMessage {
+    fn from(text: &str) -> Self {
+        Self::text(text)
+    }
+}
+
+impl From<String> for InputMessage {
+    fn from(text: String) -> Self {
+        Self::text(text)
+    }
+}
+
+impl InputMessage {
+    /// Text without formatting.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Text formatted with HTML. See [`text`](crate::text).
+    pub fn html(html: &str) -> Self {
+        let (text, entities) = text::parse_html(html);
+        Self {
+            text,
+            entities,
+            ..Self::default()
+        }
+    }
+
+    /// Text formatted with Markdown. See [`text`](crate::text).
+    pub fn markdown(markdown: &str) -> Self {
+        let (text, entities) = text::parse_markdown(markdown);
+        Self {
+            text,
+            entities,
+            ..Self::default()
+        }
+    }
+
+    /// A message with the same text, formatting and media as another,
+    /// without saying where it came from, as the Bot API's `copyMessage`.
+    /// Media that can't be sent again, such as a poll, is left out.
+    pub fn copy_of(message: &Message) -> Self {
+        Self {
+            text: message.text().to_owned(),
+            entities: message.entities().to_vec(),
+            media: message.media().and_then(input_media),
+            ..Self::default()
+        }
+    }
+
+    pub fn entities(mut self, entities: Vec<enums::MessageEntity>) -> Self {
+        self.entities = entities;
+        self
+    }
+
+    pub fn reply_to(mut self, message_id: i32) -> Self {
+        self.reply_to = Some(message_id);
+        self
+    }
+
+    pub fn topic(mut self, top_message_id: i32) -> Self {
+        self.topic = Some(top_message_id);
+        self
+    }
+
+    pub fn reply_markup(mut self, markup: impl Into<enums::ReplyMarkup>) -> Self {
+        self.reply_markup = Some(markup.into());
+        self
+    }
+
+    pub fn silent(mut self) -> Self {
+        self.silent = true;
+        self
+    }
+
+    pub fn background(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
+    pub fn no_webpage(mut self) -> Self {
+        self.no_webpage = true;
+        self
+    }
+
+    pub fn noforwards(mut self) -> Self {
+        self.noforwards = true;
+        self
+    }
+
+    pub fn invert_media(mut self) -> Self {
+        self.invert_media = true;
+        self
+    }
+
+    pub fn clear_draft(mut self) -> Self {
+        self.clear_draft = true;
+        self
+    }
+
+    pub fn schedule(mut self, date: i32) -> Self {
+        self.schedule_date = Some(date);
+        self
+    }
+
+    pub fn send_as(mut self, peer: enums::InputPeer) -> Self {
+        self.send_as = Some(peer);
+        self
+    }
+
+    pub fn effect(mut self, effect: i64) -> Self {
+        self.effect = Some(effect);
+        self
+    }
+
+    /// Any media, as the API names it.
+    pub fn media(mut self, media: impl Into<enums::InputMedia>) -> Self {
+        self.media = Some(media.into());
+        self
+    }
+
+    /// An uploaded photo, from [`Client::upload_file`] or the like.
+    pub fn photo(self, file: enums::InputFile) -> Self {
+        self.media(types::InputMediaUploadedPhoto {
+            spoiler: false,
+            live_photo: false,
+            file,
+            stickers: None,
+            ttl_seconds: None,
+            video: None,
+        })
+    }
+
+    /// An uploaded file, sent as a file under this name, with the type of
+    /// content that its extension says.
+    pub fn document(self, file: enums::InputFile, file_name: &str) -> Self {
+        self.media(types::InputMediaUploadedDocument {
+            nosound_video: false,
+            force_file: true,
+            spoiler: false,
+            file,
+            thumb: None,
+            mime_type: mime_type(file_name).to_owned(),
+            attributes: vec![types::DocumentAttributeFilename {
+                file_name: file_name.to_owned(),
+            }
+            .into()],
+            stickers: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+        })
+    }
+
+    fn input_reply_to(&self) -> Option<enums::InputReplyTo> {
+        if self.reply_to.is_none() && self.topic.is_none() {
+            return None;
+        }
+        Some(
+            types::InputReplyToMessage {
+                // A message in a topic replies to the topic's first message.
+                reply_to_msg_id: self.reply_to.or(self.topic).expect("one of them"),
+                top_msg_id: self.topic,
+                reply_to_peer_id: None,
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                monoforum_peer_id: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            }
+            .into(),
+        )
+    }
+}
+
+/// Media that a message carries, to send again.
+fn input_media(media: &enums::MessageMedia) -> Option<enums::InputMedia> {
+    Some(match media {
+        enums::MessageMedia::Photo(media) => {
+            let enums::Photo::Photo(photo) = media.photo.as_ref()? else {
+                return None;
+            };
+            types::InputMediaPhoto {
+                spoiler: media.spoiler,
+                live_photo: false,
+                id: types::InputPhoto {
+                    id: photo.id,
+                    access_hash: photo.access_hash,
+                    file_reference: photo.file_reference.clone(),
+                }
+                .into(),
+                ttl_seconds: media.ttl_seconds,
+                video: None,
+            }
+            .into()
+        }
+        enums::MessageMedia::Document(media) => {
+            let enums::Document::Document(document) = media.document.as_ref()? else {
+                return None;
+            };
+            types::InputMediaDocument {
+                spoiler: media.spoiler,
+                id: types::InputDocument {
+                    id: document.id,
+                    access_hash: document.access_hash,
+                    file_reference: document.file_reference.clone(),
+                }
+                .into(),
+                video_cover: None,
+                video_timestamp: media.video_timestamp,
+                ttl_seconds: media.ttl_seconds,
+                query: None,
+            }
+            .into()
+        }
+        _ => return None,
+    })
+}
+
+/// The type of content that a file's extension says, for the common ones.
+fn mime_type(file_name: &str) -> &'static str {
+    let extension = file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "json" => "application/json",
+        "txt" | "log" => "text/plain",
+        "html" | "htm" => "text/html",
+        "csv" => "text/csv",
+        _ => "application/octet-stream",
+    }
+}
+
+fn random_id() -> i64 {
+    i64::from_le_bytes(tg_crypto::random_array())
+}
+
+/// The messages that a request's answer sent, in the order of their random ids.
+fn sent_messages(updates: &[enums::Update], random_ids: &[i64]) -> Vec<Option<Message>> {
+    let mut ids = HashMap::new();
+    let mut messages = HashMap::new();
+    for update in updates {
+        match update {
+            enums::Update::MessageID(update) => {
+                ids.insert(update.random_id, update.id);
+            }
+            enums::Update::NewMessage(update) => {
+                messages.insert(Message::from(update.message.clone()).id(), &update.message);
+            }
+            enums::Update::NewChannelMessage(update) => {
+                messages.insert(Message::from(update.message.clone()).id(), &update.message);
+            }
+            enums::Update::NewScheduledMessage(update) => {
+                messages.insert(Message::from(update.message.clone()).id(), &update.message);
+            }
+            _ => {}
+        }
+    }
+    random_ids
+        .iter()
+        .map(|random_id| {
+            let id = ids.get(random_id)?;
+            Some(Message::from((*messages.get(id)?).clone()))
+        })
+        .collect()
+}
+
+/// The updates in an answer, however it came.
+fn updates_of(updates: &enums::Updates) -> Vec<enums::Update> {
+    match updates {
+        enums::Updates::Updates(updates) => updates.updates.clone(),
+        enums::Updates::Combined(updates) => updates.updates.clone(),
+        enums::Updates::UpdateShort(short) => vec![short.update.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// The current time, in seconds since 1970, for updates made up here.
+fn now() -> i32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i32)
+        .unwrap_or_default()
+}
+
+impl Client {
+    /// Sends a message, and returns it as the server stored it.
+    ///
+    /// ```no_run
+    /// # async fn example(client: tg_client::Client, chat: tg_client::PeerId) -> Result<(), tg_client::Error> {
+    /// use tg_client::InputMessage;
+    ///
+    /// client.send_message(chat, "plain text").await?;
+    /// let sent = client.send_message(chat, InputMessage::markdown("**bold**")).await?;
+    /// client.send_message(chat, InputMessage::text("a reply").reply_to(sent.id())).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// With [`media`](InputMessage::media) it is sent with `messages.sendMedia`,
+    /// and the text is the caption. The message comes again as an update.
+    pub async fn send_message(&self, chat: PeerId, message: impl Into<InputMessage>) -> Result<Message, Error> {
+        let message = message.into();
+        let peer = self.input_peer(chat).await?;
+        let entities = self.input_entities(&message.entities).await?;
+        let random_id = random_id();
+        let updates = match message.media.clone() {
+            None => {
+                self.invoke(&functions::messages::SendMessage {
+                    no_webpage: message.no_webpage,
+                    silent: message.silent,
+                    background: message.background,
+                    clear_draft: message.clear_draft,
+                    noforwards: message.noforwards,
+                    update_stickersets_order: false,
+                    invert_media: message.invert_media,
+                    allow_paid_floodskip: false,
+                    peer,
+                    reply_to: message.input_reply_to(),
+                    message: message.text.clone(),
+                    random_id,
+                    reply_markup: message.reply_markup.clone(),
+                    entities,
+                    schedule_date: message.schedule_date,
+                    schedule_repeat_period: None,
+                    send_as: message.send_as.clone(),
+                    quick_reply_shortcut: None,
+                    effect: message.effect,
+                    allow_paid_stars: None,
+                    suggested_post: None,
+                    rich_message: None,
+                })
+                .await?
+            }
+            Some(media) => {
+                self.invoke(&functions::messages::SendMedia {
+                    silent: message.silent,
+                    background: message.background,
+                    clear_draft: message.clear_draft,
+                    noforwards: message.noforwards,
+                    update_stickersets_order: false,
+                    invert_media: message.invert_media,
+                    allow_paid_floodskip: false,
+                    peer,
+                    reply_to: message.input_reply_to(),
+                    media,
+                    message: message.text.clone(),
+                    random_id,
+                    reply_markup: message.reply_markup.clone(),
+                    entities,
+                    schedule_date: message.schedule_date,
+                    schedule_repeat_period: None,
+                    send_as: message.send_as.clone(),
+                    quick_reply_shortcut: None,
+                    effect: message.effect,
+                    allow_paid_stars: None,
+                    suggested_post: None,
+                })
+                .await?
+            }
+        };
+        let sent = match updates {
+            // The server's short answer leaves out what the request said.
+            enums::Updates::UpdateShortSentMessage(sent) => Some(self.short_sent(sent, chat, &message).await),
+            updates => sent_messages(&updates_of(&updates), &[random_id]).pop().flatten(),
+        };
+        sent.ok_or(Error::Unexpected("the sent message is not in the answer"))
+    }
+
+    /// The whole message that `updateShortSentMessage` stands for.
+    async fn short_sent(&self, sent: types::UpdateShortSentMessage, chat: PeerId, message: &InputMessage) -> Message {
+        let me = self.inner.state.lock().await.session.user_id;
+        let reply_to = message.input_reply_to().map(|_| {
+            types::MessageReplyHeader {
+                reply_to_scheduled: false,
+                forum_topic: message.topic.is_some(),
+                quote: false,
+                reply_to_ephemeral: false,
+                reply_to_msg_id: message.reply_to.or(message.topic),
+                reply_to_peer_id: None,
+                reply_from: None,
+                reply_media: None,
+                reply_to_top_id: message.topic.filter(|_| message.reply_to.is_some()),
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            }
+            .into()
+        });
+        let mut raw = message_from_short(
+            ShortFields {
+                out: sent.out,
+                mentioned: false,
+                media_unread: false,
+                silent: message.silent,
+                id: sent.id,
+                message: message.text.clone(),
+                date: sent.date,
+                fwd_from: None,
+                via_bot_id: None,
+                reply_to,
+                // The server's, with the links and mentions that it found in the text.
+                entities: sent
+                    .entities
+                    .or_else(|| (!message.entities.is_empty()).then(|| message.entities.clone())),
+                ttl_period: sent.ttl_period,
+            },
+            PeerId::User(me.unwrap_or_default()).to_peer(),
+            chat.to_peer(),
+        );
+        if let enums::Message::Message(raw) = &mut raw {
+            raw.media = sent.media;
+        }
+        Message::from(raw)
+    }
+
+    /// Mentions of users by name, which the server takes only with the
+    /// user's access hash, from the peer cache.
+    async fn input_entities(
+        &self,
+        entities: &[enums::MessageEntity],
+    ) -> Result<Option<Vec<enums::MessageEntity>>, Error> {
+        if entities.is_empty() {
+            return Ok(None);
+        }
+        let me = self.inner.state.lock().await.session.user_id;
+        let peers = self.peers();
+        entities
+            .iter()
+            .map(|entity| match entity {
+                enums::MessageEntity::MentionName(mention) => {
+                    let user_id = if Some(mention.user_id) == me {
+                        enums::InputUser::InputUserSelf
+                    } else {
+                        peers
+                            .get(PeerId::User(mention.user_id))
+                            .and_then(CachedPeer::input_user)
+                            .ok_or(Error::PeerNotCached(PeerId::User(mention.user_id)))?
+                    };
+                    Ok(types::InputMessageEntityMentionName {
+                        offset: mention.offset,
+                        length: mention.length,
+                        user_id,
+                    }
+                    .into())
+                }
+                entity => Ok(entity.clone()),
+            })
+            .collect::<Result<Vec<_>, Error>>()
+            .map(Some)
+    }
+
+    /// Uploads a photo from a file and sends it, with `caption` as its text.
+    pub async fn send_photo(
+        &self,
+        chat: PeerId,
+        path: impl AsRef<Path>,
+        caption: impl Into<InputMessage>,
+    ) -> Result<Message, Error> {
+        let file = self.upload_file(path).await?;
+        self.send_message(chat, caption.into().photo(file)).await
+    }
+
+    /// Uploads a file and sends it as a file, under its own name.
+    pub async fn send_document(
+        &self,
+        chat: PeerId,
+        path: impl AsRef<Path>,
+        caption: impl Into<InputMessage>,
+    ) -> Result<Message, Error> {
+        let path = path.as_ref();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_owned());
+        let file = self.upload_file(path).await?;
+        self.send_message(chat, caption.into().document(file, &name)).await
+    }
+
+    /// Sends photos and files together, as one album of two to ten.
+    ///
+    /// Each message needs media; its text is that item's caption. How the
+    /// album is sent (a reply, silent, scheduled) comes from the first.
+    /// Uploaded media are first stored with `messages.uploadMedia`, which
+    /// albums need.
+    pub async fn send_album(&self, chat: PeerId, messages: Vec<InputMessage>) -> Result<Vec<Message>, Error> {
+        let first = messages.first().cloned().unwrap_or_default();
+        let peer = self.input_peer(chat).await?;
+        let mut multi_media = Vec::with_capacity(messages.len());
+        let mut random_ids = Vec::with_capacity(messages.len());
+        for message in messages {
+            let media = message
+                .media
+                .ok_or(Error::Unexpected("an album's message has no media"))?;
+            let media = match media {
+                media @ (enums::InputMedia::UploadedPhoto(_) | enums::InputMedia::UploadedDocument(_)) => {
+                    let request = functions::messages::UploadMedia {
+                        business_connection_id: None,
+                        peer: peer.clone(),
+                        media,
+                    };
+                    let stored = self.invoke(&request).await?;
+                    input_media(&stored).ok_or(Error::Unexpected("uploaded media came back as something else"))?
+                }
+                media => media,
+            };
+            let random_id = random_id();
+            random_ids.push(random_id);
+            multi_media.push(
+                types::InputSingleMedia {
+                    media,
+                    random_id,
+                    message: message.text,
+                    entities: self.input_entities(&message.entities).await?,
+                }
+                .into(),
+            );
+        }
+        let updates = self
+            .invoke(&functions::messages::SendMultiMedia {
+                silent: first.silent,
+                background: first.background,
+                clear_draft: first.clear_draft,
+                noforwards: first.noforwards,
+                update_stickersets_order: false,
+                invert_media: first.invert_media,
+                allow_paid_floodskip: false,
+                peer,
+                reply_to: first.input_reply_to(),
+                multi_media,
+                schedule_date: first.schedule_date,
+                send_as: first.send_as.clone(),
+                quick_reply_shortcut: None,
+                effect: first.effect,
+                allow_paid_stars: None,
+            })
+            .await?;
+        Ok(sent_messages(&updates_of(&updates), &random_ids)
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// Changes a message's text, formatting and buttons, and its media when
+    /// the new message has some. Returns the message as it now is.
+    pub async fn edit_message(
+        &self,
+        chat: PeerId,
+        message_id: i32,
+        message: impl Into<InputMessage>,
+    ) -> Result<Message, Error> {
+        let message = message.into();
+        let request = functions::messages::EditMessage {
+            no_webpage: message.no_webpage,
+            invert_media: message.invert_media,
+            peer: self.input_peer(chat).await?,
+            id: message_id,
+            message: Some(message.text.clone()),
+            media: message.media.clone(),
+            reply_markup: message.reply_markup.clone(),
+            entities: Some(self.input_entities(&message.entities).await?.unwrap_or_default()),
+            schedule_date: message.schedule_date,
+            schedule_repeat_period: None,
+            quick_reply_shortcut_id: None,
+            rich_message: None,
+        };
+        let updates = self.invoke(&request).await?;
+        updates_of(&updates)
+            .into_iter()
+            .find_map(|update| {
+                let message = match update {
+                    enums::Update::EditMessage(update) => update.message,
+                    enums::Update::EditChannelMessage(update) => update.message,
+                    enums::Update::NewScheduledMessage(update) => update.message,
+                    _ => return None,
+                };
+                Some(Message::from(message)).filter(|message| message.id() == message_id)
+            })
+            .ok_or(Error::Unexpected("the edited message is not in the answer"))
+    }
+
+    /// Forwards messages from one chat to another. Returns the new messages,
+    /// one for each id; `None` for one that wasn't forwarded, as when it
+    /// was deleted.
+    pub async fn forward_messages(&self, to: PeerId, from: PeerId, ids: &[i32]) -> Result<Vec<Option<Message>>, Error> {
+        let mut forwarded = Vec::with_capacity(ids.len());
+        for ids in ids.chunks(BATCH) {
+            let random_ids: Vec<i64> = ids.iter().map(|_| random_id()).collect();
+            let request = functions::messages::ForwardMessages {
+                silent: false,
+                background: false,
+                with_my_score: false,
+                drop_author: false,
+                drop_media_captions: false,
+                noforwards: false,
+                allow_paid_floodskip: false,
+                from_ephemeral: false,
+                from_peer: self.input_peer(from).await?,
+                id: ids.to_vec(),
+                random_id: random_ids.clone(),
+                to_peer: self.input_peer(to).await?,
+                top_msg_id: None,
+                reply_to: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                video_timestamp: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            };
+            let updates = self.invoke(&request).await?;
+            forwarded.extend(sent_messages(&updates_of(&updates), &random_ids));
+        }
+        Ok(forwarded)
+    }
+
+    /// Sends a message's text and media again without saying where they
+    /// came from, as the Bot API's `copyMessage`.
+    pub async fn copy_message(&self, to: PeerId, message: &Message) -> Result<Message, Error> {
+        self.send_message(to, InputMessage::copy_of(message)).await
+    }
+
+    /// Deletes messages. With `revoke`, for everyone in the chat rather than
+    /// only for this account; in a channel or supergroup, always for everyone.
+    /// Returns how many were deleted.
+    ///
+    /// The deletion also comes as an update, as it would from another device.
+    pub async fn delete_messages(&self, chat: PeerId, ids: &[i32], revoke: bool) -> Result<usize, Error> {
+        let mut deleted = 0;
+        for ids in ids.chunks(BATCH) {
+            let (affected, update) = match chat {
+                PeerId::Channel(channel_id) => {
+                    let request = functions::channels::DeleteMessages {
+                        channel: self.input_channel(chat)?,
+                        id: ids.to_vec(),
+                    };
+                    let enums::messages::AffectedMessages::AffectedMessages(affected) = self.invoke(&request).await?;
+                    let update = types::UpdateDeleteChannelMessages {
+                        channel_id,
+                        messages: ids.to_vec(),
+                        pts: affected.pts,
+                        pts_count: affected.pts_count,
+                    }
+                    .into();
+                    (affected, update)
+                }
+                _ => {
+                    let request = functions::messages::DeleteMessages {
+                        revoke,
+                        id: ids.to_vec(),
+                    };
+                    let enums::messages::AffectedMessages::AffectedMessages(affected) = self.invoke(&request).await?;
+                    let update = types::UpdateDeleteMessages {
+                        messages: ids.to_vec(),
+                        pts: affected.pts,
+                        pts_count: affected.pts_count,
+                    }
+                    .into();
+                    (affected, update)
+                }
+            };
+            // It took up a number in the update sequence, which would
+            // otherwise look like a gap.
+            self.feed_update(update, now());
+            deleted += affected.pts_count.max(0) as usize;
+        }
+        Ok(deleted)
+    }
+
+    /// Fetches messages by id. `None` for an id that has no message, or
+    /// one that was deleted.
+    pub async fn get_messages(&self, chat: PeerId, ids: &[i32]) -> Result<Vec<Option<Message>>, Error> {
+        let mut found = HashMap::with_capacity(ids.len());
+        for ids in ids.chunks(BATCH) {
+            let id = ids.iter().map(|id| types::InputMessageID { id: *id }.into()).collect();
+            let messages = match chat {
+                PeerId::Channel(_) => {
+                    let request = functions::channels::GetMessages {
+                        channel: self.input_channel(chat)?,
+                        id,
+                    };
+                    self.invoke(&request).await?
+                }
+                _ => self.invoke(&functions::messages::GetMessages { id }).await?,
+            };
+            for message in messages_of(messages) {
+                found.insert(message.id(), message);
+            }
+        }
+        Ok(ids.iter().map(|id| found.get(id).cloned()).collect())
+    }
+
+    /// A chat's messages, newest first, fetched a hundred at a time as
+    /// they are read.
+    ///
+    /// ```no_run
+    /// # async fn example(client: tg_client::Client, chat: tg_client::PeerId) -> Result<(), tg_client::Error> {
+    /// let mut history = client.history(chat).limit(250);
+    /// while let Some(message) = history.next().await? {
+    ///     println!("{}: {}", message.id(), message.text());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn history(&self, chat: PeerId) -> History {
+        History {
+            client: self.clone(),
+            chat,
+            peer: None,
+            offset_id: 0,
+            remaining: None,
+            buffer: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// Marks a chat's messages up to `max_id` as read, or all of them with 0.
+    pub async fn read_history(&self, chat: PeerId, max_id: i32) -> Result<(), Error> {
+        match chat {
+            PeerId::Channel(_) => {
+                let request = functions::channels::ReadHistory {
+                    channel: self.input_channel(chat)?,
+                    max_id,
+                };
+                self.invoke(&request).await?;
+            }
+            _ => {
+                let request = functions::messages::ReadHistory {
+                    peer: self.input_peer(chat).await?,
+                    max_id,
+                };
+                let enums::messages::AffectedMessages::AffectedMessages(affected) = self.invoke(&request).await?;
+                let update = types::UpdateReadHistoryInbox {
+                    folder_id: None,
+                    peer: chat.to_peer(),
+                    top_msg_id: None,
+                    max_id,
+                    still_unread_count: 0,
+                    pts: affected.pts,
+                    pts_count: affected.pts_count,
+                };
+                self.feed_update(update.into(), now());
+            }
+        }
+        Ok(())
+    }
+
+    /// Pins a message. With `silent`, nobody is told.
+    pub async fn pin_message(&self, chat: PeerId, message_id: i32, silent: bool) -> Result<(), Error> {
+        self.update_pinned(chat, message_id, silent, false).await
+    }
+
+    pub async fn unpin_message(&self, chat: PeerId, message_id: i32) -> Result<(), Error> {
+        self.update_pinned(chat, message_id, false, true).await
+    }
+
+    async fn update_pinned(&self, chat: PeerId, id: i32, silent: bool, unpin: bool) -> Result<(), Error> {
+        let request = functions::messages::UpdatePinnedMessage {
+            silent,
+            unpin,
+            pm_oneside: false,
+            peer: self.input_peer(chat).await?,
+            id,
+        };
+        self.invoke(&request).await?;
+        Ok(())
+    }
+
+    /// Shows the others in a chat that this account is typing, sending a
+    /// photo and so on, for a few seconds. `SendMessageCancelAction` stops it.
+    pub async fn send_chat_action(&self, chat: PeerId, action: enums::SendMessageAction) -> Result<(), Error> {
+        let request = functions::messages::SetTyping {
+            peer: self.input_peer(chat).await?,
+            top_msg_id: None,
+            action,
+        };
+        self.invoke(&request).await?;
+        Ok(())
+    }
+
+    /// A channel as requests name it, from the peer cache.
+    fn input_channel(&self, chat: PeerId) -> Result<enums::InputChannel, Error> {
+        self.peers()
+            .get(chat)
+            .and_then(CachedPeer::input_channel)
+            .ok_or(Error::PeerNotCached(chat))
+    }
+}
+
+/// The messages in a list of them, without the empty ones.
+fn messages_of(messages: enums::messages::Messages) -> Vec<Message> {
+    let messages = match messages {
+        enums::messages::Messages::Messages(m) => m.messages,
+        enums::messages::Messages::Slice(m) => m.messages,
+        enums::messages::Messages::ChannelMessages(m) => m.messages,
+        enums::messages::Messages::NotModified(_) => Vec::new(),
+    };
+    messages
+        .into_iter()
+        .filter(|message| !matches!(message, enums::Message::Empty(_)))
+        .map(Message::from)
+        .collect()
+}
+
+/// A chat's messages, newest first. See [`Client::history`].
+pub struct History {
+    client: Client,
+    chat: PeerId,
+    peer: Option<enums::InputPeer>,
+    /// Older than this message; 0 for the newest.
+    offset_id: i32,
+    remaining: Option<usize>,
+    buffer: VecDeque<Message>,
+    done: bool,
+}
+
+impl History {
+    /// Reads no more than this many messages.
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.remaining = Some(limit);
+        self
+    }
+
+    /// Starts with the messages older than this one.
+    pub fn offset_id(mut self, message_id: i32) -> Self {
+        self.offset_id = message_id;
+        self
+    }
+
+    /// The next message, older than the last; `None` at the start of the chat.
+    pub async fn next(&mut self) -> Result<Option<Message>, Error> {
+        if self.remaining == Some(0) {
+            return Ok(None);
+        }
+        if self.buffer.is_empty() && !self.done {
+            self.fetch().await?;
+        }
+        let message = self.buffer.pop_front();
+        if message.is_some() {
+            if let Some(remaining) = &mut self.remaining {
+                *remaining -= 1;
+            }
+        }
+        Ok(message)
+    }
+
+    async fn fetch(&mut self) -> Result<(), Error> {
+        let peer = match &self.peer {
+            Some(peer) => peer.clone(),
+            None => {
+                let peer = self.client.input_peer(self.chat).await?;
+                self.peer = Some(peer.clone());
+                peer
+            }
+        };
+        let limit = self.remaining.unwrap_or(BATCH).min(BATCH);
+        let request = functions::messages::GetHistory {
+            peer,
+            offset_id: self.offset_id,
+            offset_date: 0,
+            add_offset: 0,
+            limit: limit as i32,
+            max_id: 0,
+            min_id: 0,
+            hash: 0,
+        };
+        let answer = self.client.invoke(&request).await?;
+        // A plain list is the whole history; a part of it says how much.
+        let whole = matches!(answer, enums::messages::Messages::Messages(_));
+        let messages = messages_of(answer);
+        self.done = whole || messages.len() < limit;
+        if let Some(last) = messages.last() {
+            self.offset_id = last.id();
+        }
+        self.buffer.extend(messages);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_types_come_from_extensions() {
+        assert_eq!(mime_type("photo.JPG"), "image/jpeg");
+        assert_eq!(mime_type("song.mp3"), "audio/mpeg");
+        assert_eq!(mime_type("archive.tar.zip"), "application/zip");
+        assert_eq!(mime_type("README"), "application/octet-stream");
+    }
+
+    #[test]
+    fn a_reply_in_a_topic_names_both() {
+        let reply = |message: InputMessage| match message.input_reply_to() {
+            Some(enums::InputReplyTo::Message(reply)) => Some((reply.reply_to_msg_id, reply.top_msg_id)),
+            _ => None,
+        };
+        assert_eq!(reply(InputMessage::text("x")), None);
+        assert_eq!(reply(InputMessage::text("x").reply_to(5)), Some((5, None)));
+        assert_eq!(reply(InputMessage::text("x").topic(3)), Some((3, Some(3))));
+        assert_eq!(reply(InputMessage::text("x").topic(3).reply_to(5)), Some((5, Some(3))));
+    }
+
+    #[test]
+    fn sent_messages_are_found_by_random_id() {
+        let message = |id: i32| -> enums::Message {
+            types::MessageEmpty {
+                id,
+                peer_id: Some(PeerId::User(5).to_peer()),
+            }
+            .into()
+        };
+        let updates = vec![
+            types::UpdateMessageID { id: 11, random_id: 2 }.into(),
+            types::UpdateMessageID { id: 10, random_id: 1 }.into(),
+            types::UpdateNewMessage {
+                message: message(10),
+                pts: 1,
+                pts_count: 1,
+            }
+            .into(),
+            types::UpdateNewMessage {
+                message: message(11),
+                pts: 2,
+                pts_count: 1,
+            }
+            .into(),
+        ];
+        let found: Vec<Option<i32>> = sent_messages(&updates, &[1, 2, 3])
+            .into_iter()
+            .map(|message| message.map(|message| message.id()))
+            .collect();
+        assert_eq!(found, vec![Some(10), Some(11), None]);
+    }
+}

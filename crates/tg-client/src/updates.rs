@@ -760,22 +760,22 @@ fn short_chat_message(short: types::UpdateShortChatMessage, _self_id: Option<i64
 }
 
 /// The fields that both short forms carry.
-struct ShortFields {
-    out: bool,
-    mentioned: bool,
-    media_unread: bool,
-    silent: bool,
-    id: i32,
-    message: String,
-    date: i32,
-    fwd_from: Option<enums::MessageFwdHeader>,
-    via_bot_id: Option<i64>,
-    reply_to: Option<enums::MessageReplyHeader>,
-    entities: Option<Vec<enums::MessageEntity>>,
-    ttl_period: Option<i32>,
+pub(crate) struct ShortFields {
+    pub out: bool,
+    pub mentioned: bool,
+    pub media_unread: bool,
+    pub silent: bool,
+    pub id: i32,
+    pub message: String,
+    pub date: i32,
+    pub fwd_from: Option<enums::MessageFwdHeader>,
+    pub via_bot_id: Option<i64>,
+    pub reply_to: Option<enums::MessageReplyHeader>,
+    pub entities: Option<Vec<enums::MessageEntity>>,
+    pub ttl_period: Option<i32>,
 }
 
-fn message_from_short(short: ShortFields, from: enums::Peer, peer: enums::Peer) -> enums::Message {
+pub(crate) fn message_from_short(short: ShortFields, from: enums::Peer, peer: enums::Peer) -> enums::Message {
     types::Message {
         out: short.out,
         mentioned: short.mentioned,

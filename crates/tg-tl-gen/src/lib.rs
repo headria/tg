@@ -695,6 +695,23 @@ impl<'a> Context<'a> {
         self.write_serialize_body(out, def);
         out.push_str("    }\n}\n");
 
+        // A request is read back, with its id, by whatever plays the server.
+        // One that wraps another can't be: the inner query's type is unknown.
+        if generics.is_empty() {
+            writeln!(
+                out,
+                "impl crate::Deserializable for {name} {{\n    fn deserialize(__cur: &mut crate::Cursor<'_>) -> crate::Result<Self> {{"
+            )
+            .unwrap();
+            out.push_str("        let __id = <u32 as crate::Deserializable>::deserialize(__cur)?;\n");
+            out.push_str("        if __id != <Self as crate::Identifiable>::CONSTRUCTOR_ID {\n");
+            out.push_str(
+                "            return ::core::result::Result::Err(crate::Error::UnexpectedConstructor { id: __id });\n        }\n",
+            );
+            self.write_deserialize_body(out, def);
+            out.push_str("    }\n}\n");
+        }
+
         let ret = if def.ty.generic_ref {
             format!("{}::Return", def.ty.name)
         } else {
