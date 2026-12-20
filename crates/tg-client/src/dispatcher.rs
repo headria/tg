@@ -42,7 +42,8 @@ use tg_tl::{enums, types};
 use crate::filters::Filter;
 use crate::peers::PeerId;
 use crate::{
-    CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, InviteLink, Message, Story, Update,
+    CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, InviteLink, Message, OrderInfo,
+    ShippingAddress, ShippingOption, Story, Update,
 };
 
 /// What a handler may fail with.
@@ -194,6 +195,54 @@ pub struct DeletedStory {
     pub id: i32,
 }
 
+/// A user is about to pay for an invoice of the bot's. The bot must answer
+/// within ten seconds, or the payment is cancelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreCheckoutQuery {
+    pub id: i64,
+    pub user: PeerId,
+    /// The invoice's payload.
+    pub payload: Vec<u8>,
+    pub currency: String,
+    /// What is paid, in the currency's smallest units, tip and shipping included.
+    pub total_amount: i64,
+    pub shipping_option_id: Option<String>,
+    pub info: Option<OrderInfo>,
+}
+
+impl PreCheckoutQuery {
+    /// Lets the payment go ahead.
+    pub async fn approve(&self, client: &Client) -> Result<(), Error> {
+        client.answer_pre_checkout_query(self.id, None).await
+    }
+
+    /// Stops it, telling the user why.
+    pub async fn decline(&self, client: &Client, error: &str) -> Result<(), Error> {
+        client.answer_pre_checkout_query(self.id, Some(error)).await
+    }
+}
+
+/// A user gave the address to ship to, for an invoice with a flexible price.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShippingQuery {
+    pub id: i64,
+    pub user: PeerId,
+    pub payload: Vec<u8>,
+    pub address: ShippingAddress,
+}
+
+impl ShippingQuery {
+    /// The ways the order may be shipped there.
+    pub async fn answer(&self, client: &Client, options: Vec<ShippingOption>) -> Result<(), Error> {
+        client.answer_shipping_query(self.id, Ok(options)).await
+    }
+
+    /// It can't be shipped there, and why.
+    pub async fn decline(&self, client: &Client, error: impl Into<String>) -> Result<(), Error> {
+        client.answer_shipping_query(self.id, Err(error.into())).await
+    }
+}
+
 /// An update, as handlers see it.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -204,6 +253,8 @@ pub enum Event {
     InlineQuery(InlineQuery),
     ChosenInlineResult(ChosenInlineResult),
     JoinRequest(JoinRequest),
+    PreCheckoutQuery(PreCheckoutQuery),
+    ShippingQuery(ShippingQuery),
     /// A story posted or edited.
     Story(Story),
     DeletedStory(DeletedStory),
@@ -266,6 +317,21 @@ impl Event {
                 date: update.date,
                 about: update.about.clone(),
                 link: InviteLink::from_raw(&update.invite),
+            }),
+            enums::Update::BotPrecheckoutQuery(update) => Self::PreCheckoutQuery(PreCheckoutQuery {
+                id: update.query_id,
+                user: PeerId::User(update.user_id),
+                payload: update.payload.clone(),
+                currency: update.currency.clone(),
+                total_amount: update.total_amount,
+                shipping_option_id: update.shipping_option_id.clone(),
+                info: update.info.as_ref().map(OrderInfo::from_raw),
+            }),
+            enums::Update::BotShippingQuery(update) => Self::ShippingQuery(ShippingQuery {
+                id: update.query_id,
+                user: PeerId::User(update.user_id),
+                payload: update.payload.clone(),
+                address: ShippingAddress::from_raw(&update.shipping_address),
             }),
             enums::Update::Story(update) => {
                 let chat = PeerId::from_peer(&update.peer);
@@ -444,6 +510,34 @@ impl Dispatcher {
         self.add(Arc::new(move |ctx, _, event| match event {
             Event::JoinRequest(request) if filter.check(request, ctx) => {
                 Some(Box::pin(handler(ctx.clone(), request.clone())))
+            }
+            _ => None,
+        }))
+    }
+
+    /// Users about to pay the bot.
+    pub fn on_pre_checkout_query<H, F>(self, filter: Filter<PreCheckoutQuery>, handler: H) -> Self
+    where
+        H: Fn(Context, PreCheckoutQuery) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::PreCheckoutQuery(query) if filter.check(query, ctx) => {
+                Some(Box::pin(handler(ctx.clone(), query.clone())))
+            }
+            _ => None,
+        }))
+    }
+
+    /// Addresses to price shipping to.
+    pub fn on_shipping_query<H, F>(self, filter: Filter<ShippingQuery>, handler: H) -> Self
+    where
+        H: Fn(Context, ShippingQuery) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::ShippingQuery(query) if filter.check(query, ctx) => {
+                Some(Box::pin(handler(ctx.clone(), query.clone())))
             }
             _ => None,
         }))

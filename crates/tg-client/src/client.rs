@@ -25,6 +25,7 @@ mod files;
 mod folders;
 mod invites;
 mod messages;
+mod payments;
 mod polls;
 mod stickers;
 mod stories;
@@ -41,6 +42,10 @@ pub use files::{Download, FileLocation};
 pub use folders::Folder;
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
 pub use messages::{InputMessage, Message, MessageIter};
+pub use payments::{
+    Gift, GiftOptions, GiftRef, InvoiceRef, NewInvoice, OrderInfo, SavedGift, SavedGiftIter, ShippingAddress,
+    ShippingOption, StarsAmount, StarsTransaction, TransactionIter, TransactionPeer, UniqueGift, STARS,
+};
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
 pub use stickers::{NewSticker, Sticker, StickerSet, StickerSetKind};
 pub use stories::{ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy};
