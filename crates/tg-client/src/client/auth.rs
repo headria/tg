@@ -247,7 +247,10 @@ impl Client {
         state.session.auth_keys.clear();
         state.session.user_id = None;
         state.session.bot = false;
+        state.session.updates = None;
         state.sender = None;
+        drop(state);
+        self.restart_updates();
         result.map(drop)
     }
 
@@ -264,6 +267,8 @@ impl Client {
             let mut state = self.inner.state.lock().await;
             state.session.user_id = Some(signed_in.id);
             state.session.bot = signed_in.bot;
+            drop(state);
+            self.restart_updates();
         }
         user
     }

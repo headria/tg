@@ -5,6 +5,8 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+use crate::UpdateState;
+
 /// The state that lets a client come back as the same session: which data
 /// centre it lives on, and its authorization key there.
 ///
@@ -21,6 +23,8 @@ pub struct SessionData {
     pub user_id: Option<i64>,
     /// Whether that account is a bot.
     pub bot: bool,
+    /// Where the account's updates stood, to catch up from.
+    pub updates: Option<UpdateState>,
 }
 
 const HEADER: &str = "tg-session 1";
@@ -62,6 +66,15 @@ impl SessionData {
         if let Some(user_id) = self.user_id {
             out.push_str(&format!("user {user_id} {}\n", self.bot as u8));
         }
+        if let Some(updates) = &self.updates {
+            let UpdateState {
+                pts, qts, date, seq, ..
+            } = updates;
+            out.push_str(&format!("updates {pts} {qts} {date} {seq}\n"));
+            for (channel_id, pts) in &updates.channels {
+                out.push_str(&format!("channel {channel_id} {pts}\n"));
+            }
+        }
         for (dc_id, key) in &self.auth_keys {
             out.push_str(&format!("key {dc_id} "));
             for byte in key {
@@ -100,6 +113,27 @@ impl SessionData {
                     }
                     out.auth_keys.insert(dc_id, key);
                 }
+                "updates" => {
+                    let mut number = || parts.next()?.parse::<i32>().ok();
+                    let (pts, qts, date, seq) = (number()?, number()?, number()?, number()?);
+                    let channels = out.updates.take().map(|state| state.channels).unwrap_or_default();
+                    out.updates = Some(UpdateState {
+                        pts,
+                        qts,
+                        date,
+                        seq,
+                        channels,
+                    });
+                }
+                "channel" => {
+                    let channel_id = parts.next()?.parse().ok()?;
+                    let pts = parts.next()?.parse().ok()?;
+                    // Before or after the `updates` line.
+                    out.updates
+                        .get_or_insert_with(UpdateState::default)
+                        .channels
+                        .insert(channel_id, pts);
+                }
                 "" => {}
                 // A newer version may add fields.
                 _ => {}
@@ -118,6 +152,7 @@ impl fmt::Debug for SessionData {
             .field("auth_keys", &self.auth_keys.keys().collect::<Vec<_>>())
             .field("user_id", &self.user_id)
             .field("bot", &self.bot)
+            .field("updates", &self.updates)
             .finish()
     }
 }
@@ -132,6 +167,13 @@ mod tests {
             test_mode: true,
             user_id: Some(777_000),
             bot: true,
+            updates: Some(UpdateState {
+                pts: 100,
+                qts: -2,
+                date: 1_700_000_000,
+                seq: 7,
+                channels: [(5, 10), (1_000_000_000_000, 99)].into_iter().collect(),
+            }),
             ..Default::default()
         };
         session.auth_keys.insert(2, core::array::from_fn(|i| i as u8));

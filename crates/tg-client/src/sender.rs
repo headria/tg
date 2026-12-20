@@ -18,7 +18,6 @@ use tg_mtproto::transport;
 use tg_tl::mtproto::{enums, functions, types};
 use tg_tl::{Deserializable, Serializable};
 
-use crate::client::Update;
 use crate::connection::{Connection, Connector};
 use crate::Error;
 
@@ -35,6 +34,15 @@ const PING_DISCONNECT_MARGIN: Duration = Duration::from_secs(15);
 const MAX_FAILURES: u32 = 5;
 
 type Reply = oneshot::Sender<Result<Vec<u8>, Error>>;
+
+/// Something that the server sent without being asked, before it is put in order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RawUpdate {
+    Updates(Box<tg_tl::enums::Updates>),
+    /// The server started a new session, and may have dropped updates that
+    /// it had queued for the old one.
+    NewSession,
+}
 
 struct Request {
     body: Vec<u8>,
@@ -83,7 +91,7 @@ pub(crate) fn spawn(
     mtp: Mtp,
     ping_interval: Duration,
     init_prefix: Arc<[u8]>,
-    updates: mpsc::Sender<Update>,
+    updates: mpsc::Sender<RawUpdate>,
 ) -> SenderHandle {
     let (requests_tx, requests) = mpsc::unbounded_channel();
     let sender = Sender {
@@ -126,7 +134,7 @@ struct Sender {
     init_prefix: Arc<[u8]>,
     /// Whether the server has accepted `initConnection` on this connection.
     inited: bool,
-    updates: mpsc::Sender<Update>,
+    updates: mpsc::Sender<RawUpdate>,
     /// The ping that has no pong yet.
     ping: Option<RequestId>,
     /// Connection failures since the last packet that was understood.
@@ -246,14 +254,14 @@ impl Sender {
                 // Anything that is not an `Updates` is a service message that
                 // this client has no use for yet.
                 if let Ok(updates) = tg_tl::enums::Updates::from_bytes(&body) {
-                    self.push_update(Update::Updates(Box::new(updates)));
+                    self.push_update(RawUpdate::Updates(Box::new(updates)));
                 }
             }
-            Event::NewSession => self.push_update(Update::NewSession),
+            Event::NewSession => self.push_update(RawUpdate::NewSession),
         }
     }
 
-    fn push_update(&mut self, update: Update) {
+    fn push_update(&mut self, update: RawUpdate) {
         // When nobody reads updates the queue fills up, and new ones are
         // dropped. The server keeps them, to be fetched as a difference.
         let _ = self.updates.try_send(update);

@@ -19,7 +19,8 @@
 //! the server to another data centre when told to.
 //!
 //! It signs in as a bot or as a user, with a two-step verification password
-//! when the account has one. There is no update handling and no file transfer yet.
+//! when the account has one, and delivers updates in order, fetching the ones
+//! that were missed. There is no file transfer yet.
 
 mod client;
 pub mod connection;
@@ -27,7 +28,9 @@ pub mod dc;
 mod errors;
 mod sender;
 mod session;
+mod updates;
 
-pub use client::{Client, Config, LoginToken, PasswordToken, SignInError, TransportKind, Update};
+pub use client::{Client, Config, LoginToken, PasswordToken, SignInError, TransportKind};
 pub use errors::{Error, RpcError};
 pub use session::SessionData;
+pub use updates::{Update, UpdateState};

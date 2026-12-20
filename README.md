@@ -5,7 +5,8 @@ talking to Telegram: raw MTProto, the client API for user accounts, and the
 Bot API, with feature parity with [Kurigram](https://github.com/kurigram-org/kurigram).
 
 It is at an early stage. The protocol foundation is here, and a client that
-connects, signs in as a bot or a user, and runs raw API requests.
+connects, signs in as a bot or a user, runs raw API requests, and delivers
+updates in order.
 
 ## What works
 
@@ -16,7 +17,7 @@ connects, signs in as a bot or a user, and runs raw API requests.
 | `tg-tl` | The generated API (layer 237: 2,702 structs, 689 enums, 913 functions) and the serialization traits |
 | `tg-crypto` | AES-256-IGE, MTProto 2.0 message encryption, `RSA_PAD`, `pq` factorization, Diffie-Hellman checks, the SRP proof for two-step verification passwords |
 | `tg-mtproto` | Transports (abridged, intermediate, full), the key exchange, the encrypted message envelope, and the session state machine (containers, acknowledgements, RPC results and errors, gzip, salt and bad-message recovery) |
-| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, and saves and loads the session |
+| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), and saves and loads the session, update state included |
 
 Everything below the client is free of IO: it turns bytes into bytes, so the
 same code can serve a blocking socket, an async runtime or a test.
@@ -34,13 +35,18 @@ if !client.is_authorized().await? {
     client.session().await.save("my.session")?;
 }
 let config = client.invoke(&functions::help::GetConfig {}).await?;
+
+loop {
+    let update = client.next_update().await?;
+    println!("{:?}", update.update);
+}
 ```
 
 A session file holds the account's keys. Keep it as you would a password.
 
 ## What is next
 
-1. Updates with gap recovery, and peers with their access hashes cached.
+1. Peers with their access hashes cached, and the session stored in SQLite as well as in a file.
 2. The rest of the session layer: the time window on message ids, answers to
    the server's state requests, gzip for large requests.
 3. Files, then the high-level methods and types.
@@ -78,6 +84,8 @@ TG_API_ID=12345 TG_API_HASH=... cargo run -p tg-client --example login -- --bot 
 ```
 
 It saves the session to `login.session`, so the next run is already signed in.
+Then `cargo run -p tg-client --example updates` prints updates as they arrive
+(add `-- --catch-up` to start with what was missed since the last run).
 
 `cargo run -p tg-mtproto --example handshake` does the key exchange alone,
 over a blocking socket.

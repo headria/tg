@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 use common::*;
-use tg_client::{Client, Config, Error, TransportKind, Update};
+use tg_client::{Client, Config, Error, TransportKind};
 use tg_mtproto::transport;
 use tg_tl::{enums, functions, types, Serializable};
 
@@ -207,7 +207,7 @@ async fn updates_reach_whoever_asks_for_them() {
         date: 1_700_000_000,
     }
     .into();
-    let pushed = update.clone();
+    let pushed = update;
     let dc = FakeDc::start(2, move |_| {
         vec![Action::Push(pushed.to_bytes()), Action::Result(nearest_dc(2))]
     })
@@ -215,10 +215,12 @@ async fn updates_reach_whoever_asks_for_them() {
     let client = Client::connect(config(&[(2, &dc)]), session(2, &[2])).await.unwrap();
 
     client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
+    // Not signed in, so nothing is checked and it comes as it is.
     let received = tokio::time::timeout(Duration::from_secs(5), client.next_update())
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(received, Some(Update::Updates(Box::new(update))));
+    assert_eq!(received.update, enums::Update::Config);
 }
 
 #[tokio::test]

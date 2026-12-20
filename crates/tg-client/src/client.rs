@@ -3,16 +3,17 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, Mutex};
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, sleep_until, timeout};
 
 use tg_crypto::AuthKey;
 use tg_mtproto::mtp::Mtp;
 use tg_mtproto::{authentication, plain, MsgIdGenerator};
-use tg_tl::{functions, Deserializable, RemoteCall, Serializable};
+use tg_tl::{enums, functions, Deserializable, Identifiable, RemoteCall, Serializable};
 
 pub use crate::connection::TransportKind;
 mod auth;
@@ -20,7 +21,8 @@ mod auth;
 pub use auth::{LoginToken, PasswordToken, SignInError};
 
 use crate::connection::{Connection, Connector};
-use crate::sender::{self, SenderHandle};
+use crate::sender::{self, RawUpdate, SenderHandle};
+use crate::updates::{Action, MessageBox, Update, UpdateState};
 use crate::{dc, Error, SessionData};
 
 /// How many times one request is sent before its error is returned, counting
@@ -59,6 +61,10 @@ pub struct Config {
     pub ping_interval: Duration,
     /// TCP addresses to use in place of the built-in ones, by data centre.
     pub dc_addresses: HashMap<i32, SocketAddr>,
+    /// Whether [`Client::next_update`] starts with what happened since the
+    /// session's saved update state, as when the program was not running.
+    /// Without it, updates start from now.
+    pub catch_up: bool,
 }
 
 impl Config {
@@ -79,6 +85,7 @@ impl Config {
             connect_timeout: Duration::from_secs(15),
             ping_interval: Duration::from_secs(60),
             dc_addresses: HashMap::new(),
+            catch_up: false,
         }
     }
 
@@ -129,19 +136,9 @@ impl fmt::Debug for Config {
             .field("connect_timeout", &self.connect_timeout)
             .field("ping_interval", &self.ping_interval)
             .field("dc_addresses", &self.dc_addresses)
+            .field("catch_up", &self.catch_up)
             .finish_non_exhaustive()
     }
-}
-
-/// Something that the server sent without being asked.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Update {
-    /// Updates, as the server sent them. They may have gaps: nothing fills
-    /// those in yet.
-    Updates(Box<tg_tl::enums::Updates>),
-    /// The server started a new session, and may have dropped updates that
-    /// it had queued for the old one.
-    NewSession,
 }
 
 /// A connection to Telegram as one session.
@@ -159,8 +156,17 @@ struct Inner {
     connector: Connector,
     init_prefix: Arc<[u8]>,
     state: Mutex<State>,
-    updates_tx: mpsc::Sender<Update>,
-    updates_rx: Mutex<mpsc::Receiver<Update>>,
+    updates_tx: mpsc::Sender<RawUpdate>,
+    updates: Mutex<Updates>,
+    /// Set when the account changes, so that [`Client::next_update`] starts over.
+    restart_updates: AtomicBool,
+}
+
+/// What [`Client::next_update`] works with.
+struct Updates {
+    raw: mpsc::Receiver<RawUpdate>,
+    mbox: MessageBox,
+    started: bool,
 }
 
 struct State {
@@ -201,7 +207,12 @@ impl Client {
                     sender: None,
                 }),
                 updates_tx,
-                updates_rx: Mutex::new(updates_rx),
+                updates: Mutex::new(Updates {
+                    raw: updates_rx,
+                    mbox: MessageBox::new(std::time::Instant::now()),
+                    started: false,
+                }),
+                restart_updates: AtomicBool::new(false),
             }),
         };
         client.sender().await?;
@@ -225,7 +236,10 @@ impl Client {
             attempt += 1;
             let (sender, dc_id) = self.sender().await?;
             let error = match sender.invoke(body.clone(), true).await {
-                Ok(result) => return Ok(result),
+                Ok(result) => {
+                    self.take_updates_from(&result);
+                    return Ok(result);
+                }
                 Err(error) => error,
             };
             if attempt == MAX_ATTEMPTS {
@@ -249,11 +263,137 @@ impl Client {
         }
     }
 
-    /// Waits for the next update. Returns `None` once the client is gone.
+    /// Waits for the next update, in order.
     ///
-    /// Updates that nobody reads are dropped once a few thousand are waiting.
-    pub async fn next_update(&self) -> Option<Update> {
-        self.inner.updates_rx.lock().await.recv().await
+    /// Updates are numbered, and one that arrives out of order waits for
+    /// those before it. When they don't come, or the server says that
+    /// updates were lost, this fetches the missed ones from the server
+    /// before it goes on. With [`Config::catch_up`], it starts with what
+    /// happened since the session last ran.
+    ///
+    /// Until the session is signed in, updates come as they arrive. Updates
+    /// that nobody reads are dropped once a few thousand are waiting, and
+    /// fetched again later.
+    ///
+    /// An error is from fetching missed updates. The next call tries again.
+    pub async fn next_update(&self) -> Result<Update, Error> {
+        let mut guard = self.inner.updates.lock().await;
+        let updates = &mut *guard;
+        loop {
+            if self.inner.restart_updates.swap(false, Ordering::SeqCst) || !updates.started {
+                self.start_updates(&mut updates.mbox).await?;
+                updates.started = true;
+            }
+            if let Some(update) = updates.mbox.pop() {
+                return Ok(update);
+            }
+            let bot = self.inner.state.lock().await.session.bot;
+            match updates.mbox.next_action(std::time::Instant::now(), bot) {
+                Action::GetDifference(request) => {
+                    let difference = self.invoke(&request).await?;
+                    updates.mbox.apply_difference(difference, std::time::Instant::now());
+                    self.save_update_state(&updates.mbox).await;
+                }
+                Action::GetChannelDifference(id, request) => {
+                    match self.invoke(&request).await {
+                        Ok(difference) => {
+                            updates
+                                .mbox
+                                .apply_channel_difference(id, difference, std::time::Instant::now())
+                        }
+                        // The channel is gone or private, or banned this account.
+                        Err(Error::Rpc(error)) if error.code == 400 || error.code == 403 => {
+                            updates.mbox.forget_channel(id)
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    self.save_update_state(&updates.mbox).await;
+                }
+                Action::Wait(deadline) => {
+                    let deadline = deadline.map(tokio::time::Instant::from_std);
+                    tokio::select! {
+                        raw = updates.raw.recv() => {
+                            match raw.expect("the client holds a sender") {
+                                RawUpdate::Updates(raw) => updates.mbox.process(*raw, std::time::Instant::now()),
+                                RawUpdate::NewSession => updates.mbox.new_session(),
+                            }
+                            self.save_update_state(&updates.mbox).await;
+                        }
+                        _ = sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sets the starting point of the updates: the saved state when
+    /// catching up, or the server's current state.
+    async fn start_updates(&self, mbox: &mut MessageBox) -> Result<(), Error> {
+        let (user_id, saved) = {
+            let state = self.inner.state.lock().await;
+            (state.session.user_id, state.session.updates.clone())
+        };
+        mbox.set_self_id(user_id);
+        if user_id.is_none() {
+            mbox.stop_tracking();
+            return Ok(());
+        }
+        let now = std::time::Instant::now();
+        match saved {
+            Some(saved) if self.inner.config.catch_up => mbox.set_state(saved, true, now),
+            _ => match self.invoke(&functions::updates::GetState {}).await {
+                Ok(enums::updates::State::State(state)) => {
+                    let state = UpdateState {
+                        pts: state.pts,
+                        qts: state.qts,
+                        date: state.date,
+                        seq: state.seq,
+                        channels: Default::default(),
+                    };
+                    mbox.set_state(state, false, now);
+                }
+                // Signed out from somewhere else.
+                Err(Error::Rpc(error)) if error.code == 401 => mbox.stop_tracking(),
+                Err(error) => return Err(error),
+            },
+        }
+        self.save_update_state(mbox).await;
+        Ok(())
+    }
+
+    async fn save_update_state(&self, mbox: &MessageBox) {
+        if let Some(state) = mbox.state() {
+            self.inner.state.lock().await.session.updates = Some(state.clone());
+        }
+    }
+
+    /// A request's result that is an `Updates` goes in order with the rest,
+    /// since it takes up numbers in the same sequences.
+    fn take_updates_from(&self, result: &[u8]) {
+        let Some(id) = result.get(..4) else {
+            return;
+        };
+        let id = u32::from_le_bytes(id.try_into().expect("four bytes"));
+        let is_updates = [
+            tg_tl::types::UpdatesTooLong::CONSTRUCTOR_ID,
+            tg_tl::types::UpdateShortMessage::CONSTRUCTOR_ID,
+            tg_tl::types::UpdateShortChatMessage::CONSTRUCTOR_ID,
+            tg_tl::types::UpdateShort::CONSTRUCTOR_ID,
+            tg_tl::types::UpdatesCombined::CONSTRUCTOR_ID,
+            tg_tl::types::Updates::CONSTRUCTOR_ID,
+            tg_tl::types::UpdateShortSentMessage::CONSTRUCTOR_ID,
+        ]
+        .contains(&id);
+        if is_updates {
+            if let Ok(updates) = enums::Updates::from_bytes(result) {
+                let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(updates)));
+            }
+        }
+    }
+
+    /// The account changed: updates start over.
+    pub(crate) fn restart_updates(&self) {
+        self.inner.restart_updates.store(true, Ordering::SeqCst);
     }
 
     /// The data centre that requests go to.
