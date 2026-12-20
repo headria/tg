@@ -101,7 +101,10 @@ impl Connector {
 }
 
 fn timed_out(what: &str) -> Error {
-    Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{what} timed out")))
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("{what} timed out"),
+    ))
 }
 
 /// How long one packet may take to leave. A write only takes this long when

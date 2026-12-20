@@ -82,7 +82,10 @@ mod tests {
         assert_eq!(unpack(&good).unwrap(), [1, 2, 3, 4]);
 
         assert_eq!(unpack(&good[..19]), Err(Error::TooShort));
-        assert_eq!(unpack(&pack(0x6000_0000_0000_0004, &[1, 2, 3, 4])), Err(Error::BadMsgId(0x6000_0000_0000_0004)));
+        assert_eq!(
+            unpack(&pack(0x6000_0000_0000_0004, &[1, 2, 3, 4])),
+            Err(Error::BadMsgId(0x6000_0000_0000_0004))
+        );
 
         let mut encrypted = good.clone();
         encrypted[0] = 1;
@@ -90,6 +93,12 @@ mod tests {
 
         let mut long = good.clone();
         long[16] = 8;
-        assert_eq!(unpack(&long), Err(Error::BadLength { declared: 8, available: 4 }));
+        assert_eq!(
+            unpack(&long),
+            Err(Error::BadLength {
+                declared: 8,
+                available: 4
+            })
+        );
     }
 }

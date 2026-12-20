@@ -161,7 +161,11 @@ impl Connection {
         if !self.abridged {
             let mut rest = [0u8; 3];
             self.stream.read_exact(&mut rest).await?;
-            assert_eq!((first, rest), (0xee, [0xee; 3]), "the fake speaks abridged and intermediate");
+            assert_eq!(
+                (first, rest),
+                (0xee, [0xee; 3]),
+                "the fake speaks abridged and intermediate"
+            );
         }
 
         loop {
@@ -397,7 +401,10 @@ async fn a_request_returns_its_typed_result() {
     let client = Client::connect(config(&[(2, &dc)]), session(2, &[2])).await.unwrap();
 
     let enums::NearestDc::NearestDc(nearest) = client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
-    assert_eq!((nearest.country.as_str(), nearest.this_dc, nearest.nearest_dc), ("NL", 2, 4));
+    assert_eq!(
+        (nearest.country.as_str(), nearest.this_dc, nearest.nearest_dc),
+        ("NL", 2, 4)
+    );
 
     // The first request says which application this is. The client didn't
     // know the salt, so it took two tries, and the fake only counts the second.
@@ -465,7 +472,11 @@ async fn a_short_flood_wait_is_waited_out() {
 
     let started = Instant::now();
     client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
-    assert!(started.elapsed() >= Duration::from_secs(1), "waited only {:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "waited only {:?}",
+        started.elapsed()
+    );
     assert_eq!(dc.calls().len(), 2);
 }
 
@@ -509,7 +520,9 @@ async fn a_lost_connection_is_opened_again_and_the_request_sent_again() {
 async fn the_session_moves_when_the_server_says_where_the_account_is() {
     let dc2 = FakeDc::start(2, |_| vec![Action::Error(303, "PHONE_MIGRATE_4")]).await;
     let dc4 = FakeDc::start(4, |_| vec![Action::Result(nearest_dc(4))]).await;
-    let client = Client::connect(config(&[(2, &dc2), (4, &dc4)]), session(2, &[2, 4])).await.unwrap();
+    let client = Client::connect(config(&[(2, &dc2), (4, &dc4)]), session(2, &[2, 4]))
+        .await
+        .unwrap();
     assert_eq!(client.dc_id().await, 2);
 
     let enums::NearestDc::NearestDc(nearest) = client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
@@ -534,7 +547,10 @@ async fn requests_from_many_tasks_share_one_connection() {
         // Answers with the version that was asked about, so that an answer
         // can be told from the others.
         let request_version = call.query[4..8].to_vec();
-        let answer: enums::messages::DhConfig = types::messages::DhConfigNotModified { random: request_version }.into();
+        let answer: enums::messages::DhConfig = types::messages::DhConfigNotModified {
+            random: request_version,
+        }
+        .into();
         vec![Action::Result(answer.to_bytes())]
     })
     .await;
@@ -571,11 +587,16 @@ async fn updates_reach_whoever_asks_for_them() {
     }
     .into();
     let pushed = update.clone();
-    let dc = FakeDc::start(2, move |_| vec![Action::Push(pushed.to_bytes()), Action::Result(nearest_dc(2))]).await;
+    let dc = FakeDc::start(2, move |_| {
+        vec![Action::Push(pushed.to_bytes()), Action::Result(nearest_dc(2))]
+    })
+    .await;
     let client = Client::connect(config(&[(2, &dc)]), session(2, &[2])).await.unwrap();
 
     client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
-    let received = tokio::time::timeout(Duration::from_secs(5), client.next_update()).await.unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(5), client.next_update())
+        .await
+        .unwrap();
     assert_eq!(received, Some(Update::Updates(Box::new(update))));
 }
 

@@ -303,9 +303,7 @@ fn parse_parameter(token: &str, generics: &[String]) -> Result<Parameter, ParseE
             let (flag_name, index) = flag
                 .split_once('.')
                 .ok_or_else(|| ParseError::InvalidFlag(flag.to_string()))?;
-            let index = index
-                .parse()
-                .map_err(|_| ParseError::InvalidFlag(flag.to_string()))?;
+            let index = index.parse().map_err(|_| ParseError::InvalidFlag(flag.to_string()))?;
             (
                 Some(Flag {
                     name: flag_name.to_string(),
@@ -392,7 +390,9 @@ mod tests {
 
     #[test]
     fn flags() {
-        let def = parse("inputMediaPhoto#e3af4434 flags:# spoiler:flags.1?true id:InputPhoto ttl_seconds:flags.0?int = InputMedia;");
+        let def = parse(
+            "inputMediaPhoto#e3af4434 flags:# spoiler:flags.1?true id:InputPhoto ttl_seconds:flags.0?int = InputMedia;",
+        );
         assert_eq!(def.params[0].ty, ParameterType::Flags);
         match &def.params[1].ty {
             ParameterType::Normal { ty, flag } => {
@@ -475,7 +475,10 @@ mod tests {
             parse_definition("foo#zz = Bar;", Category::Types),
             Err(ParseError::InvalidId("zz".into()))
         );
-        assert_eq!(parse_definition("foo#12", Category::Types), Err(ParseError::MissingType));
+        assert_eq!(
+            parse_definition("foo#12", Category::Types),
+            Err(ParseError::MissingType)
+        );
         assert!(matches!(
             parse_definition("foo#12 a:flags?true = Bar;", Category::Types),
             Err(ParseError::InvalidFlag(_))

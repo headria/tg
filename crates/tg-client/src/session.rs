@@ -25,7 +25,9 @@ impl SessionData {
     /// Reads a session that [`save`](Self::save) wrote. A missing file is a new session.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a tg session file")),
+            Ok(text) => {
+                Self::parse(&text).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a tg session file"))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
         }
@@ -126,7 +128,10 @@ mod tests {
     fn text_roundtrip() {
         let session = sample();
         assert_eq!(SessionData::parse(&session.serialize()), Some(session));
-        assert_eq!(SessionData::parse(&SessionData::default().serialize()), Some(SessionData::default()));
+        assert_eq!(
+            SessionData::parse(&SessionData::default().serialize()),
+            Some(SessionData::default())
+        );
     }
 
     #[test]

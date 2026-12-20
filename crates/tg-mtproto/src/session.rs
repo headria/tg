@@ -200,7 +200,12 @@ mod tests {
 
     fn session() -> Session {
         // The key's bytes differ, since the two directions use different parts of it.
-        Session::with_session_id(AuthKey::from_bytes(core::array::from_fn(|i| (i * 13 + 5) as u8)), 111, 0, 222)
+        Session::with_session_id(
+            AuthKey::from_bytes(core::array::from_fn(|i| (i * 13 + 5) as u8)),
+            111,
+            0,
+            222,
+        )
     }
 
     fn server_message(session: &Session, session_id: i64, msg_id: i64, body: &[u8], declared: u32) -> Vec<u8> {
@@ -262,10 +267,16 @@ mod tests {
         assert_eq!(session.decrypt(&wire), Err(Error::BadMsgId(odd + 1)));
 
         let wire = server_message(&session, 222, odd, &[0; 4], 400);
-        assert!(matches!(session.decrypt(&wire), Err(Error::BadLength { declared: 400, .. })));
+        assert!(matches!(
+            session.decrypt(&wire),
+            Err(Error::BadLength { declared: 400, .. })
+        ));
 
         let wire = server_message(&session, 222, odd, &[0; 4], 3);
-        assert!(matches!(session.decrypt(&wire), Err(Error::BadLength { declared: 3, .. })));
+        assert!(matches!(
+            session.decrypt(&wire),
+            Err(Error::BadLength { declared: 3, .. })
+        ));
 
         // A length that leaves more than the padding that a sender adds.
         let wire = server_message(&session, 222, odd, &[0; 2048], 4);
@@ -274,6 +285,9 @@ mod tests {
         // A client's own message, replayed back at it.
         let mut own = self::session();
         let (_, wire) = own.encrypt(&[0; 4], true);
-        assert_eq!(session.decrypt(&wire), Err(Error::Crypto(message::Error::MessageKeyMismatch)));
+        assert_eq!(
+            session.decrypt(&wire),
+            Err(Error::Crypto(message::Error::MessageKeyMismatch))
+        );
     }
 }

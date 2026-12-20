@@ -14,8 +14,8 @@ use tg_mtproto::mtp::Mtp;
 use tg_mtproto::{authentication, plain, MsgIdGenerator};
 use tg_tl::{functions, Deserializable, RemoteCall, Serializable};
 
-use crate::connection::{Connection, Connector};
 pub use crate::connection::TransportKind;
+use crate::connection::{Connection, Connector};
 use crate::sender::{self, SenderHandle};
 use crate::{dc, Error, SessionData};
 
@@ -229,7 +229,10 @@ impl Client {
             }
             match &error {
                 Error::Rpc(rpc) => {
-                    if let Some(wait) = rpc.wait().filter(|wait| *wait <= self.inner.config.flood_sleep_threshold) {
+                    if let Some(wait) = rpc
+                        .wait()
+                        .filter(|wait| *wait <= self.inner.config.flood_sleep_threshold)
+                    {
                         sleep(wait).await;
                     } else if let Some(to) = rpc.migrate_to() {
                         self.migrate(dc_id, to).await?;
@@ -320,17 +323,31 @@ impl Client {
 }
 
 /// Runs the key exchange on a new connection.
-async fn create_auth_key(conn: &mut Connection, dc: i32, step_timeout: Duration) -> Result<authentication::Finished, Error> {
-    async fn exchange(conn: &mut Connection, msg_ids: &mut MsgIdGenerator, request: &[u8], step_timeout: Duration) -> Result<Vec<u8>, Error> {
+async fn create_auth_key(
+    conn: &mut Connection,
+    dc: i32,
+    step_timeout: Duration,
+) -> Result<authentication::Finished, Error> {
+    async fn exchange(
+        conn: &mut Connection,
+        msg_ids: &mut MsgIdGenerator,
+        request: &[u8],
+        step_timeout: Duration,
+    ) -> Result<Vec<u8>, Error> {
         conn.send(&plain::pack(msg_ids.generate(), request)).await?;
-        let response = timeout(step_timeout, conn.recv())
-            .await
-            .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "the key exchange timed out")))??;
+        let response = timeout(step_timeout, conn.recv()).await.map_err(|_| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the key exchange timed out",
+            ))
+        })??;
         Ok(plain::unpack(&response)?.to_vec())
     }
     /// The steps factorize a number and raise large numbers to large powers,
     /// which takes long enough to keep off the tasks that serve connections.
-    async fn compute<T: Send + 'static>(work: impl FnOnce() -> Result<T, authentication::Error> + Send + 'static) -> Result<T, Error> {
+    async fn compute<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T, authentication::Error> + Send + 'static,
+    ) -> Result<T, Error> {
         match tokio::task::spawn_blocking(work).await {
             Ok(result) => Ok(result?),
             Err(panic) => std::panic::resume_unwind(panic.into_panic()),

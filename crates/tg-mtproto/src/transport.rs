@@ -244,7 +244,11 @@ const fn crc32_table() -> [u32; 256] {
         let mut crc = i as u32;
         let mut bit = 0;
         while bit < 8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
             bit += 1;
         }
         table[i] = crc;
@@ -328,7 +332,10 @@ mod tests {
         // A replayed packet has an old sequence number.
         let mut receiver = Full::new();
         receiver.unpack(&wire).unwrap().unwrap();
-        assert_eq!(receiver.unpack(&wire), Err(Error::BadSequence { expected: 1, actual: 0 }));
+        assert_eq!(
+            receiver.unpack(&wire),
+            Err(Error::BadSequence { expected: 1, actual: 0 })
+        );
     }
 
     #[test]
@@ -354,8 +361,14 @@ mod tests {
 
     #[test]
     fn absurd_lengths_are_refused() {
-        assert!(matches!(Intermediate::new().unpack(&[0xff, 0xff, 0xff, 0x7f]), Err(Error::BadLength(_))));
-        assert!(matches!(Abridged::new().unpack(&[0x7f, 0xff, 0xff, 0xff]), Err(Error::BadLength(_))));
+        assert!(matches!(
+            Intermediate::new().unpack(&[0xff, 0xff, 0xff, 0x7f]),
+            Err(Error::BadLength(_))
+        ));
+        assert!(matches!(
+            Abridged::new().unpack(&[0x7f, 0xff, 0xff, 0xff]),
+            Err(Error::BadLength(_))
+        ));
         assert!(matches!(Full::new().unpack(&[4, 0, 0, 0]), Err(Error::BadLength(4))));
     }
 }

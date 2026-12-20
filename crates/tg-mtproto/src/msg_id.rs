@@ -31,7 +31,10 @@ impl MsgIdGenerator {
     /// The offset that makes the local clock agree with a message id that the
     /// server made.
     pub fn offset_from_server_msg_id(server_msg_id: i64) -> i32 {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         ((server_msg_id >> 32) - now) as i32
     }
 

@@ -28,7 +28,10 @@ pub const DEFAULT_DC: i32 = 2;
 /// The TCP address of a data centre.
 pub fn tcp_address(dc_id: i32, test_mode: bool) -> Option<SocketAddr> {
     let table: &[(i32, Ipv4Addr)] = if test_mode { &TEST } else { &PRODUCTION };
-    table.iter().find(|(id, _)| *id == dc_id).map(|(_, ip)| SocketAddr::from((*ip, 443)))
+    table
+        .iter()
+        .find(|(id, _)| *id == dc_id)
+        .map(|(_, ip)| SocketAddr::from((*ip, 443)))
 }
 
 /// The HTTPS endpoint of a data centre.

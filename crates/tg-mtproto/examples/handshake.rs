@@ -35,7 +35,10 @@ enum Connection {
     },
     /// Each packet is the body of a POST, and the response's body is the
     /// server's packet, so nothing arrives unless something was sent.
-    Https { url: &'static str, pending: Option<Vec<u8>> },
+    Https {
+        url: &'static str,
+        pending: Option<Vec<u8>>,
+    },
 }
 
 impl Connection {
@@ -77,10 +80,26 @@ impl Connection {
                 incoming.extend_from_slice(&chunk[..read]);
             },
             Self::Https { url, pending } => {
-                let payload = pending.take().ok_or("nothing was sent, so there is nothing to receive")?;
+                let payload = pending
+                    .take()
+                    .ok_or("nothing was sent, so there is nothing to receive")?;
                 let mut curl = Command::new("curl")
-                    .args(["--silent", "--show-error", "--fail", "--max-time", "30", "--request", "POST"])
-                    .args(["--header", "Content-Type: application/octet-stream", "--data-binary", "@-", url])
+                    .args([
+                        "--silent",
+                        "--show-error",
+                        "--fail",
+                        "--max-time",
+                        "30",
+                        "--request",
+                        "POST",
+                    ])
+                    .args([
+                        "--header",
+                        "Content-Type: application/octet-stream",
+                        "--data-binary",
+                        "@-",
+                        url,
+                    ])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
@@ -102,7 +121,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (address, url, dc) = if production {
         ("149.154.167.51:443", "https://venus.web.telegram.org/apiw1", 2)
     } else {
-        ("149.154.167.40:443", "https://venus.web.telegram.org/apiw_test1", 10_000 + 2)
+        (
+            "149.154.167.40:443",
+            "https://venus.web.telegram.org/apiw_test1",
+            10_000 + 2,
+        )
     };
     let name = if production { "production" } else { "test" };
 
@@ -197,7 +220,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Event::Response { request, result } if request == nearest => match result {
                     Ok(body) => {
                         let tg_tl::enums::NearestDc::NearestDc(dc) = tg_tl::enums::NearestDc::from_bytes(&body)?;
-                        println!("  nearest DC is {}, this is DC {}, country {}", dc.nearest_dc, dc.this_dc, dc.country);
+                        println!(
+                            "  nearest DC is {}, this is DC {}, country {}",
+                            dc.nearest_dc, dc.this_dc, dc.country
+                        );
                     }
                     Err(error) => println!("  help.getNearestDc: {error}"),
                 },

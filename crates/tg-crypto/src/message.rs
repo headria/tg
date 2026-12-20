@@ -170,7 +170,10 @@ mod tests {
     fn the_other_direction_is_refused() {
         let key = key();
         let message = encrypt_with(b"hello", &key, Side::Client, &[0; 32]);
-        assert_eq!(decrypt_from(&message, &key, Side::Server), Err(Error::MessageKeyMismatch));
+        assert_eq!(
+            decrypt_from(&message, &key, Side::Server),
+            Err(Error::MessageKeyMismatch)
+        );
     }
 
     #[test]

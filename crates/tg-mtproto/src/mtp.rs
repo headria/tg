@@ -332,7 +332,14 @@ impl Mtp {
         true
     }
 
-    fn handle(&mut self, msg_id: i64, seq_no: i32, body: &[u8], events: &mut Vec<Event>, depth: u8) -> Result<(), Error> {
+    fn handle(
+        &mut self,
+        msg_id: i64,
+        seq_no: i32,
+        body: &[u8],
+        events: &mut Vec<Event>,
+        depth: u8,
+    ) -> Result<(), Error> {
         // An odd sequence number marks a message that wants an acknowledgement.
         if seq_no & 1 == 1 {
             self.pending_acks.push(msg_id);

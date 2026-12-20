@@ -142,7 +142,11 @@ impl Server {
     /// the server computed.
     fn dh_gen_ok(&self, request: &[u8], new_nonce: &[u8; 32]) -> (Vec<u8>, [u8; 256]) {
         let mut cursor = Cursor::new(request);
-        assert_eq!(u32::deserialize(&mut cursor).unwrap(), 0xf5045f1f, "set_client_DH_params");
+        assert_eq!(
+            u32::deserialize(&mut cursor).unwrap(),
+            0xf5045f1f,
+            "set_client_DH_params"
+        );
         let nonce = <[u8; 16]>::deserialize(&mut cursor).unwrap();
         assert_eq!(<[u8; 16]>::deserialize(&mut cursor).unwrap(), self.server_nonce);
         let mut encrypted = cursor.read_bytes().unwrap().to_vec();
@@ -157,7 +161,9 @@ impl Server {
         assert_eq!(inner.nonce, nonce);
         assert_eq!(inner.retry_id, 0);
 
-        let shared = BigUint::from_bytes_be(&inner.g_b).modpow(&self.a, &self.prime).to_bytes_be();
+        let shared = BigUint::from_bytes_be(&inner.g_b)
+            .modpow(&self.a, &self.prime)
+            .to_bytes_be();
         let mut auth_key = [0u8; 256];
         auth_key[256 - shared.len()..].copy_from_slice(&shared);
 
@@ -212,7 +218,11 @@ fn whole_exchange() {
     let (response, server_key) = server.dh_gen_ok(&request, &new_nonce);
 
     let finished = authentication::finish(state, &response).unwrap();
-    assert_eq!(finished.auth_key.to_bytes(), server_key, "both sides computed the same key");
+    assert_eq!(
+        finished.auth_key.to_bytes(),
+        server_key,
+        "both sides computed the same key"
+    );
     assert_eq!(finished.time_offset, SERVER_CLOCK_AHEAD);
 
     let expected_salt: [u8; 8] = core::array::from_fn(|i| new_nonce[i] ^ server.server_nonce[i]);
@@ -268,5 +278,8 @@ fn a_confirmation_for_another_key_is_refused() {
 
     let last = response.len() - 1;
     response[last] ^= 1;
-    assert_eq!(authentication::finish(state, &response).err(), Some(Error::NewNonceHashMismatch));
+    assert_eq!(
+        authentication::finish(state, &response).err(),
+        Some(Error::NewNonceHashMismatch)
+    );
 }

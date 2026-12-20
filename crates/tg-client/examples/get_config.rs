@@ -39,7 +39,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut config = Config::new(api_id, std::env::var("TG_API_HASH").unwrap_or_default());
     config.test_mode = !production;
-    config.transport = if tcp { TransportKind::Abridged } else { TransportKind::Http };
+    config.transport = if tcp {
+        TransportKind::Abridged
+    } else {
+        TransportKind::Http
+    };
     println!(
         "connecting to {} DC {} over {:?}",
         if production { "production" } else { "test" },
@@ -60,7 +64,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match nearest {
         Ok(enums::NearestDc::NearestDc(dc)) => {
-            println!("help.getNearestDc: country {}, this is DC {}, the nearest is DC {}", dc.country, dc.this_dc, dc.nearest_dc);
+            println!(
+                "help.getNearestDc: country {}, this is DC {}, the nearest is DC {}",
+                dc.country, dc.this_dc, dc.nearest_dc
+            );
         }
         Err(Error::Rpc(error)) => println!("help.getNearestDc: {error}"),
         Err(error) => return Err(error.into()),
@@ -84,7 +91,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let started = Instant::now();
         match client.invoke(&functions::help::GetNearestDc {}).await {
             Ok(_) => println!("help.getNearestDc after the pause: answered in {:?}", started.elapsed()),
-            Err(Error::Rpc(error)) => println!("help.getNearestDc after the pause: {error}, in {:?}", started.elapsed()),
+            Err(Error::Rpc(error)) => {
+                println!("help.getNearestDc after the pause: {error}, in {:?}", started.elapsed())
+            }
             Err(error) => return Err(error.into()),
         }
     }

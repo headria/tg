@@ -55,7 +55,9 @@ impl RpcError {
     /// for `FLOOD_WAIT_X`, `SLOWMODE_WAIT_X` and the like.
     pub fn wait(&self) -> Option<Duration> {
         match self.value {
-            Some(seconds) if self.code == 420 && self.name.ends_with("_WAIT") => Some(Duration::from_secs(seconds.into())),
+            Some(seconds) if self.code == 420 && self.name.ends_with("_WAIT") => {
+                Some(Duration::from_secs(seconds.into()))
+            }
             _ => None,
         }
     }
@@ -63,7 +65,8 @@ impl RpcError {
     /// The data centre that the account or phone number lives on, when the
     /// server says that it is not this one.
     pub(crate) fn migrate_to(&self) -> Option<i32> {
-        let moved = self.code == 303 && matches!(self.name.as_str(), "PHONE_MIGRATE" | "NETWORK_MIGRATE" | "USER_MIGRATE");
+        let moved =
+            self.code == 303 && matches!(self.name.as_str(), "PHONE_MIGRATE" | "NETWORK_MIGRATE" | "USER_MIGRATE");
         self.value.filter(|_| moved).and_then(|dc| i32::try_from(dc).ok())
     }
 }
@@ -117,7 +120,10 @@ impl fmt::Display for Error {
             Self::BadMessage { code } => write!(f, "server refused the message: code {code}"),
             Self::Disconnected { cause: Some(cause) } => write!(f, "the connection was lost: {cause}"),
             Self::Disconnected { cause: None } => write!(f, "the connection was lost"),
-            Self::SessionModeMismatch => write!(f, "the session's keys are for the other set of servers (test or production)"),
+            Self::SessionModeMismatch => write!(
+                f,
+                "the session's keys are for the other set of servers (test or production)"
+            ),
             Self::Deserialize(e) => write!(f, "unexpected response: {e}"),
             Self::Io(e) => write!(f, "connection failed: {e}"),
             Self::Transport(e) => write!(f, "{e}"),
@@ -198,9 +204,18 @@ mod tests {
         // A file on another data centre doesn't move the account.
         assert_eq!(RpcError::new(303, "FILE_MIGRATE_4".into()).migrate_to(), None);
 
-        assert_eq!(RpcError::new(420, "FLOOD_WAIT_30".into()).wait(), Some(Duration::from_secs(30)));
-        assert_eq!(RpcError::new(420, "SLOWMODE_WAIT_7".into()).wait(), Some(Duration::from_secs(7)));
-        assert_eq!(RpcError::new(420, "FLOOD_PREMIUM_WAIT_3".into()).wait(), Some(Duration::from_secs(3)));
+        assert_eq!(
+            RpcError::new(420, "FLOOD_WAIT_30".into()).wait(),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            RpcError::new(420, "SLOWMODE_WAIT_7".into()).wait(),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            RpcError::new(420, "FLOOD_PREMIUM_WAIT_3".into()).wait(),
+            Some(Duration::from_secs(3))
+        );
         assert_eq!(RpcError::new(400, "FLOOD_WAIT_30".into()).wait(), None);
 
         let error = RpcError::new(400, "PHONE_NUMBER_INVALID".into());

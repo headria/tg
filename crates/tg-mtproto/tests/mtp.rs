@@ -45,7 +45,12 @@ fn open(packet: &[u8]) -> Vec<Sent> {
 
     let mut inner = Cursor::new(body);
     if u32::deserialize(&mut inner).unwrap() != MSG_CONTAINER {
-        return vec![Sent { salt, msg_id, seq_no, body: body.to_vec() }];
+        return vec![Sent {
+            salt,
+            msg_id,
+            seq_no,
+            body: body.to_vec(),
+        }];
     }
     let count = i32::deserialize(&mut inner).unwrap();
     let mut out = Vec::new();
@@ -54,7 +59,12 @@ fn open(packet: &[u8]) -> Vec<Sent> {
         assert!(inner_id < msg_id, "a container's id is above its messages'");
         let inner_seq = i32::deserialize(&mut inner).unwrap();
         let inner_len = u32::deserialize(&mut inner).unwrap() as usize;
-        out.push(Sent { salt, msg_id: inner_id, seq_no: inner_seq, body: inner.read(inner_len).unwrap().to_vec() });
+        out.push(Sent {
+            salt,
+            msg_id: inner_id,
+            seq_no: inner_seq,
+            body: inner.read(inner_len).unwrap().to_vec(),
+        });
     }
     assert_eq!(inner.remaining(), 0);
     out
@@ -67,7 +77,9 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
-        Self { next_msg_id: 0x6000_0000_0000_0001 }
+        Self {
+            next_msg_id: 0x6000_0000_0000_0001,
+        }
     }
 
     fn msg_id(&mut self) -> i64 {
@@ -167,7 +179,13 @@ fn one_request_and_its_result() {
 
     let (result_id, packet) = server.packet(&rpc_result(sent[0].msg_id, &RESULT));
     let events = mtp.process(&packet).unwrap();
-    assert_eq!(events, [Event::Response { request, result: Ok(RESULT.to_vec()) }]);
+    assert_eq!(
+        events,
+        [Event::Response {
+            request,
+            result: Ok(RESULT.to_vec())
+        }]
+    );
     assert_eq!(mtp.pending_requests(), 0);
 
     // The result is acknowledged with the next packet.
@@ -184,7 +202,10 @@ fn several_requests_share_a_container() {
 
     // Something to acknowledge, so that the container holds three kinds of message.
     let (update_id, packet) = server.packet(&[0x11, 0x22, 0x33, 0x44]);
-    assert_eq!(mtp.process(&packet).unwrap(), [Event::Update(vec![0x11, 0x22, 0x33, 0x44])]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Update(vec![0x11, 0x22, 0x33, 0x44])]
+    );
 
     let first = mtp.enqueue_request(&functions::Ping { ping_id: 1 });
     let second = mtp.enqueue_request(&functions::GetFutureSalts { num: 2 });
@@ -197,15 +218,28 @@ fn several_requests_share_a_container() {
     assert!(sent[0].msg_id < sent[1].msg_id && sent[1].msg_id < sent[2].msg_id);
 
     // Both answers in one container, in the other order.
-    let pong = boxed(&types::Pong { msg_id: sent[1].msg_id, ping_id: 1 });
-    let salts = boxed(&types::FutureSalts { req_msg_id: sent[2].msg_id, now: 5, salts: tg_tl::RawVec(vec![]) });
+    let pong = boxed(&types::Pong {
+        msg_id: sent[1].msg_id,
+        ping_id: 1,
+    });
+    let salts = boxed(&types::FutureSalts {
+        req_msg_id: sent[2].msg_id,
+        now: 5,
+        salts: tg_tl::RawVec(vec![]),
+    });
     let (_, packet) = server.container(&[(1, salts.clone()), (1, pong.clone())]);
     let events = mtp.process(&packet).unwrap();
     assert_eq!(
         events,
         [
-            Event::Response { request: second, result: Ok(salts) },
-            Event::Response { request: first, result: Ok(pong) },
+            Event::Response {
+                request: second,
+                result: Ok(salts)
+            },
+            Event::Response {
+                request: first,
+                result: Ok(pong)
+            },
         ]
     );
 }
@@ -217,11 +251,17 @@ fn rpc_errors_fail_the_request() {
     let request = mtp.enqueue(vec![1, 2, 3, 4]);
     let sent = open(&mtp.poll_outgoing().unwrap());
 
-    let error = boxed(&types::RpcError { error_code: 420, error_message: b"FLOOD_WAIT_30".to_vec() });
+    let error = boxed(&types::RpcError {
+        error_code: 420,
+        error_message: b"FLOOD_WAIT_30".to_vec(),
+    });
     let (_, packet) = server.packet(&rpc_result(sent[0].msg_id, &error));
     let events = mtp.process(&packet).unwrap();
     match &events[..] {
-        [Event::Response { request: id, result: Err(RequestError::Rpc(error)) }] => {
+        [Event::Response {
+            request: id,
+            result: Err(RequestError::Rpc(error)),
+        }] => {
             assert_eq!(*id, request);
             assert_eq!(error.code, 420);
             assert_eq!(error.message, "FLOOD_WAIT_30");
@@ -240,7 +280,13 @@ fn gzip_is_unpacked() {
     let request = mtp.enqueue(vec![1, 2, 3, 4]);
     let sent = open(&mtp.poll_outgoing().unwrap());
     let (_, packet) = server.packet(&rpc_result(sent[0].msg_id, &gzip_packed(&big)));
-    assert_eq!(mtp.process(&packet).unwrap(), [Event::Response { request, result: Ok(big.clone()) }]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request,
+            result: Ok(big.clone())
+        }]
+    );
 
     // A packed message of its own, which is acknowledged once.
     let (update_id, packet) = server.packet(&gzip_packed(&big));
@@ -281,9 +327,18 @@ fn a_bad_salt_is_replaced_and_the_request_sent_again() {
     assert!(second[0].msg_id > first[0].msg_id);
 
     // The answer to the second message answers the same request.
-    let pong = boxed(&types::Pong { msg_id: second[0].msg_id, ping_id: 9 });
+    let pong = boxed(&types::Pong {
+        msg_id: second[0].msg_id,
+        ping_id: 9,
+    });
     let (_, packet) = server.packet(&pong);
-    assert_eq!(mtp.process(&packet).unwrap(), [Event::Response { request, result: Ok(pong) }]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request,
+            result: Ok(pong)
+        }]
+    );
 }
 
 #[test]
@@ -298,7 +353,12 @@ fn a_refused_container_sends_its_requests_again_in_order() {
         i64::from_le_bytes(plaintext[16..24].try_into().unwrap())
     };
 
-    let bad = boxed(&types::BadServerSalt { bad_msg_id: container_id, bad_msg_seqno: 0, error_code: 48, new_server_salt: 3000 });
+    let bad = boxed(&types::BadServerSalt {
+        bad_msg_id: container_id,
+        bad_msg_seqno: 0,
+        error_code: 48,
+        new_server_salt: 3000,
+    });
     let msg_id = server.msg_id();
     mtp.process(&server.packet_with_id(msg_id, 0, &bad)).unwrap();
 
@@ -316,17 +376,31 @@ fn bad_message_codes() {
     let mut server = Server::new();
     let request = mtp.enqueue(vec![1, 0, 0, 0]);
     let sent = open(&mtp.poll_outgoing().unwrap());
-    let bad = boxed(&types::BadMsgNotification { bad_msg_id: sent[0].msg_id, bad_msg_seqno: 1, error_code: 32 });
+    let bad = boxed(&types::BadMsgNotification {
+        bad_msg_id: sent[0].msg_id,
+        bad_msg_seqno: 1,
+        error_code: 32,
+    });
     let msg_id = server.msg_id();
     assert_eq!(mtp.process(&server.packet_with_id(msg_id, 0, &bad)).unwrap(), []);
     let again = open(&mtp.poll_outgoing().unwrap());
     assert!(again[0].seq_no > sent[0].seq_no);
 
     // An invalid container is not.
-    let bad = boxed(&types::BadMsgNotification { bad_msg_id: again[0].msg_id, bad_msg_seqno: 3, error_code: 64 });
+    let bad = boxed(&types::BadMsgNotification {
+        bad_msg_id: again[0].msg_id,
+        bad_msg_seqno: 3,
+        error_code: 64,
+    });
     let msg_id = server.msg_id();
     let events = mtp.process(&server.packet_with_id(msg_id, 0, &bad)).unwrap();
-    assert_eq!(events, [Event::Response { request, result: Err(RequestError::BadMessage { code: 64 }) }]);
+    assert_eq!(
+        events,
+        [Event::Response {
+            request,
+            result: Err(RequestError::BadMessage { code: 64 })
+        }]
+    );
     assert_eq!(mtp.pending_requests(), 0);
 }
 
@@ -339,14 +413,24 @@ fn a_request_isnt_sent_again_forever() {
     for _ in 0..10 {
         let Some(packet) = mtp.poll_outgoing() else { break };
         let sent = open(&packet);
-        let bad = boxed(&types::BadMsgNotification { bad_msg_id: sent[0].msg_id, bad_msg_seqno: 1, error_code: 33 });
+        let bad = boxed(&types::BadMsgNotification {
+            bad_msg_id: sent[0].msg_id,
+            bad_msg_seqno: 1,
+            error_code: 33,
+        });
         let msg_id = server.msg_id();
         events = mtp.process(&server.packet_with_id(msg_id, 0, &bad)).unwrap();
         if !events.is_empty() {
             break;
         }
     }
-    assert_eq!(events, [Event::Response { request, result: Err(RequestError::BadMessage { code: 33 }) }]);
+    assert_eq!(
+        events,
+        [Event::Response {
+            request,
+            result: Err(RequestError::BadMessage { code: 33 })
+        }]
+    );
 }
 
 #[test]
@@ -354,9 +438,16 @@ fn new_sessions_and_repeats() {
     let mut mtp = mtp();
     let mut server = Server::new();
 
-    let new = boxed(&types::NewSessionCreated { first_msg_id: 1, unique_id: 2, server_salt: 4000 });
+    let new = boxed(&types::NewSessionCreated {
+        first_msg_id: 1,
+        unique_id: 2,
+        server_salt: 4000,
+    });
     let (_, packet) = server.container(&[(1, new), (1, vec![5, 5, 5, 5])]);
-    assert_eq!(mtp.process(&packet).unwrap(), [Event::NewSession, Event::Update(vec![5, 5, 5, 5])]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::NewSession, Event::Update(vec![5, 5, 5, 5])]
+    );
     assert_eq!(mtp.session().salt(), 4000);
 
     // The same packet again holds nothing new.
@@ -368,7 +459,13 @@ fn new_sessions_and_repeats() {
     let request_msg_id = sent.last().unwrap().msg_id;
     let (_, first) = server.packet(&rpc_result(request_msg_id, &RESULT));
     let (_, second) = server.packet(&rpc_result(request_msg_id, &RESULT));
-    assert_eq!(mtp.process(&first).unwrap(), [Event::Response { request, result: Ok(RESULT.to_vec()) }]);
+    assert_eq!(
+        mtp.process(&first).unwrap(),
+        [Event::Response {
+            request,
+            result: Ok(RESULT.to_vec())
+        }]
+    );
     assert_eq!(mtp.process(&second).unwrap(), []);
 }
 
@@ -382,13 +479,19 @@ fn malformed_packets_are_errors() {
     MSG_CONTAINER.serialize(&mut body);
     3i32.serialize(&mut body);
     let (_, packet) = server.packet(&body);
-    assert!(matches!(mtp.process(&packet), Err(tg_mtproto::mtp::Error::Malformed(_))));
+    assert!(matches!(
+        mtp.process(&packet),
+        Err(tg_mtproto::mtp::Error::Malformed(_))
+    ));
 
     // A packet for another session.
     let other = Session::with_session_id(auth_key(), FIRST_SALT, 0, 999);
     let mut other = Mtp::with_session(other);
     let (_, packet) = server.packet(&[1, 2, 3, 4]);
-    assert!(matches!(other.process(&packet), Err(tg_mtproto::mtp::Error::Session(_))));
+    assert!(matches!(
+        other.process(&packet),
+        Err(tg_mtproto::mtp::Error::Session(_))
+    ));
 }
 
 #[test]
@@ -401,7 +504,13 @@ fn a_new_connection_sends_unanswered_requests_again_as_the_same_messages() {
 
     // The first is answered, and then the connection is lost.
     let (_, packet) = server.packet(&rpc_result(sent[0].msg_id, &RESULT));
-    assert_eq!(mtp.process(&packet).unwrap(), [Event::Response { request: first, result: Ok(RESULT.to_vec()) }]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: first,
+            result: Ok(RESULT.to_vec())
+        }]
+    );
     mtp.reset_connection();
     let third = mtp.enqueue(vec![3, 0, 0, 0]);
 
@@ -409,12 +518,22 @@ fn a_new_connection_sends_unanswered_requests_again_as_the_same_messages() {
     let requests: Vec<&Sent> = again.iter().filter(|m| m.seq_no % 2 == 1).collect();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].body, [2, 0, 0, 0]);
-    assert_eq!((requests[0].msg_id, requests[0].seq_no), (sent[1].msg_id, sent[1].seq_no), "the same message");
+    assert_eq!(
+        (requests[0].msg_id, requests[0].seq_no),
+        (sent[1].msg_id, sent[1].seq_no),
+        "the same message"
+    );
     assert_eq!(requests[1].body, [3, 0, 0, 0]);
     assert!(requests[1].msg_id > sent[1].msg_id);
 
     let (_, packet) = server.packet(&rpc_result(sent[1].msg_id, &RESULT));
-    assert_eq!(mtp.process(&packet).unwrap(), [Event::Response { request: second, result: Ok(RESULT.to_vec()) }]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: second,
+            result: Ok(RESULT.to_vec())
+        }]
+    );
     assert_eq!(mtp.pending_requests(), 1);
     let _ = third;
 }

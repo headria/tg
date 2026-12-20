@@ -29,7 +29,11 @@ fn strings_are_padded() {
 
 #[test]
 fn boxed_constructor() {
-    let peer: enums::InputPeer = types::InputPeerUser { user_id: 1, access_hash: 2 }.into();
+    let peer: enums::InputPeer = types::InputPeerUser {
+        user_id: 1,
+        access_hash: 2,
+    }
+    .into();
     let bytes = roundtrip(&peer);
     let mut expected = vec![0x4c, 0xa5, 0xe8, 0xdd];
     expected.extend_from_slice(&1i64.to_le_bytes());
@@ -42,7 +46,10 @@ fn boxed_constructor() {
 
 #[test]
 fn bare_struct_has_no_id() {
-    let user = types::InputPeerUser { user_id: 7, access_hash: -1 };
+    let user = types::InputPeerUser {
+        user_id: 7,
+        access_hash: -1,
+    };
     assert_eq!(user.to_bytes().len(), 16);
 }
 
@@ -97,7 +104,9 @@ fn vectors() {
 fn functions_write_their_id() {
     assert_eq!(functions::help::GetConfig {}.to_bytes(), [0x6b, 0x18, 0xf9, 0xc4]);
 
-    let ping = mtproto::functions::Ping { ping_id: 0x0102030405060708 };
+    let ping = mtproto::functions::Ping {
+        ping_id: 0x0102030405060708,
+    };
     assert_eq!(ping.to_bytes(), [0xec, 0x77, 0xbe, 0x7a, 8, 7, 6, 5, 4, 3, 2, 1]);
 }
 
@@ -126,7 +135,11 @@ fn protocol_types() {
     let salts: mtproto::enums::FutureSalts = mtproto::types::FutureSalts {
         req_msg_id: 1,
         now: 2,
-        salts: RawVec(vec![mtproto::types::FutureSalt { valid_since: 3, valid_until: 4, salt: 5 }]),
+        salts: RawVec(vec![mtproto::types::FutureSalt {
+            valid_since: 3,
+            valid_until: 4,
+            salt: 5,
+        }]),
     }
     .into();
     // id, req_msg_id, now, count, then one bare salt of 16 bytes.
@@ -135,9 +148,18 @@ fn protocol_types() {
 
 #[test]
 fn errors() {
-    assert_eq!(enums::InputPeer::from_bytes(&[1, 2, 3, 4]), Err(tg_tl::Error::UnexpectedConstructor { id: 0x04030201 }));
-    assert_eq!(enums::InputPeer::from_bytes(&[0x4c, 0xa5, 0xe8, 0xdd, 0]), Err(tg_tl::Error::UnexpectedEof));
+    assert_eq!(
+        enums::InputPeer::from_bytes(&[1, 2, 3, 4]),
+        Err(tg_tl::Error::UnexpectedConstructor { id: 0x04030201 })
+    );
+    assert_eq!(
+        enums::InputPeer::from_bytes(&[0x4c, 0xa5, 0xe8, 0xdd, 0]),
+        Err(tg_tl::Error::UnexpectedEof)
+    );
     assert_eq!(String::from_bytes(&[5, b'a']), Err(tg_tl::Error::UnexpectedEof));
     // A huge count can't make the reader allocate.
-    assert_eq!(Vec::<i64>::from_bytes(&[0x15, 0xc4, 0xb5, 0x1c, 0xff, 0xff, 0xff, 0x7f]), Err(tg_tl::Error::UnexpectedEof));
+    assert_eq!(
+        Vec::<i64>::from_bytes(&[0x15, 0xc4, 0xb5, 0x1c, 0xff, 0xff, 0xff, 0x7f]),
+        Err(tg_tl::Error::UnexpectedEof)
+    );
 }

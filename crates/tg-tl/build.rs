@@ -11,8 +11,20 @@ fn main() {
     let schema_dir = manifest.join("../../schema");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
-    build(&schema_dir.join("api.tl"), &out_dir.join("api.rs"), "crate", false, true);
-    build(&schema_dir.join("mtproto.tl"), &out_dir.join("mtproto.rs"), "crate::mtproto", true, false);
+    build(
+        &schema_dir.join("api.tl"),
+        &out_dir.join("api.rs"),
+        "crate",
+        false,
+        true,
+    );
+    build(
+        &schema_dir.join("mtproto.tl"),
+        &out_dir.join("mtproto.rs"),
+        "crate::mtproto",
+        true,
+        false,
+    );
 }
 
 fn build(input: &Path, output: &Path, root: &str, string_as_bytes: bool, with_layer: bool) {
@@ -23,7 +35,11 @@ fn build(input: &Path, output: &Path, root: &str, string_as_bytes: bool, with_la
         root: root.to_string(),
         string_as_bytes,
         layer: if with_layer {
-            Some(schema.layer.unwrap_or_else(|| panic!("{} has no `// LAYER n` comment", input.display())))
+            Some(
+                schema
+                    .layer
+                    .unwrap_or_else(|| panic!("{} has no `// LAYER n` comment", input.display())),
+            )
         } else {
             None
         },

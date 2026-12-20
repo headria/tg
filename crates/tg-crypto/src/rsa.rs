@@ -178,7 +178,10 @@ mod tests {
         // A throwaway 2048-bit key, generated for this test.
         let n = BigUint::parse_bytes(include_str!("../testdata/rsa_test_n.hex").trim().as_bytes(), 16).unwrap();
         let d = BigUint::parse_bytes(include_str!("../testdata/rsa_test_d.hex").trim().as_bytes(), 16).unwrap();
-        let key = PublicKey { n: n.clone(), e: BigUint::from(65537u32) };
+        let key = PublicKey {
+            n: n.clone(),
+            e: BigUint::from(65537u32),
+        };
 
         let data: Vec<u8> = (0..120).collect();
         let padding = [0xaa; 192];

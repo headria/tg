@@ -171,7 +171,11 @@ pub fn step2_with(
         return Err(Error::NonceMismatch);
     }
 
-    let pq_bytes: [u8; 8] = res.pq.as_slice().try_into().map_err(|_| Error::PqLength(res.pq.len()))?;
+    let pq_bytes: [u8; 8] = res
+        .pq
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::PqLength(res.pq.len()))?;
     let pq = u64::from_be_bytes(pq_bytes);
     let (p, q) = factorize(pq);
     if p == 1 {
@@ -182,7 +186,9 @@ pub fn step2_with(
         .iter()
         .find_map(|key| {
             let fingerprint = key.fingerprint();
-            res.server_public_key_fingerprints.contains(&fingerprint).then_some((key, fingerprint))
+            res.server_public_key_fingerprints
+                .contains(&fingerprint)
+                .then_some((key, fingerprint))
         })
         .ok_or_else(|| Error::UnknownFingerprints(res.server_public_key_fingerprints.clone()))?;
 
@@ -248,7 +254,10 @@ fn temp_key(new_nonce: &[u8; 32], server_nonce: &[u8; 16]) -> ([u8; 32], [u8; 32
 
 /// Checks the server's Diffie-Hellman parameters and sends the client's half.
 pub fn step3(state: Step2, response: &[u8]) -> Result<(Vec<u8>, Step3), Error> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     // A public value out of range is all but impossible, so one retry is plenty.
     let mut last = Error::Dh(dh::Error::PublicValueRange);
     for _ in 0..4 {
