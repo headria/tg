@@ -17,18 +17,24 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 
 pub use crate::connection::TransportKind;
 mod auth;
+mod bots;
 mod chats;
 mod contacts;
 mod files;
 mod messages;
+mod polls;
+mod topics;
 
 pub use auth::{LoginToken, PasswordToken, SignInError};
+pub use bots::{CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
 pub use chats::{
     AdminRights, ChatInfo, Dialog, DialogIter, FullChat, Member, MemberFilter, MemberIter, MemberStatus, Permissions,
 };
 pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
 pub use messages::{InputMessage, Message, MessageIter};
+pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
+pub use topics::{Topic, TopicEdit, TopicIter};
 
 use crate::connection::{Connection, Connector};
 use crate::peers::{CachedPeer, PeerCache, PeerId};

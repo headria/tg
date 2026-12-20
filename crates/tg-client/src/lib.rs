@@ -29,6 +29,7 @@ mod client;
 pub mod connection;
 pub mod dc;
 mod errors;
+pub mod keyboard;
 pub mod peers;
 mod sender;
 mod session;
@@ -36,9 +37,11 @@ pub mod text;
 mod updates;
 
 pub use client::{
-    AdminRights, ChatInfo, Client, Config, Contact, Dialog, DialogIter, Download, FileLocation, FullChat, InputMessage,
-    LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, NewContact, PasswordToken,
-    Permissions, SignInError, TransportKind, UserStatus,
+    AdminRights, AnswerVotes, CallbackAnswer, ChatInfo, Client, CommandScope, Config, Contact, Dialog, DialogIter,
+    Download, FileLocation, FullChat, InlineAnswer, InlineArticle, InlineResult, InlineResults, InputMessage,
+    LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, NewContact, NewPoll,
+    PasswordToken, Permissions, PollResults, Reaction, ReactionCount, SignInError, Topic, TopicEdit, TopicIter,
+    TransportKind, UserStatus,
 };
 pub use errors::{Error, RpcError};
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};

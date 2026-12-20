@@ -359,6 +359,72 @@ impl InputMessage {
         })
     }
 
+    /// A photo on the web, which Telegram fetches and stores.
+    pub fn photo_url(self, url: impl Into<String>) -> Self {
+        self.media(types::InputMediaPhotoExternal {
+            spoiler: false,
+            url: url.into(),
+            ttl_seconds: None,
+        })
+    }
+
+    /// A file on the web, which Telegram fetches and stores.
+    pub fn document_url(self, url: impl Into<String>) -> Self {
+        self.media(types::InputMediaDocumentExternal {
+            spoiler: false,
+            url: url.into(),
+            ttl_seconds: None,
+            video_cover: None,
+            video_timestamp: None,
+        })
+    }
+
+    /// A die that lands on a random side: 🎲, 🎯, 🏀, ⚽, 🎳 or 🎰.
+    pub fn dice(self, emoticon: impl Into<String>) -> Self {
+        self.media(types::InputMediaDice {
+            emoticon: emoticon.into(),
+        })
+    }
+
+    /// A point on the map, in degrees.
+    pub fn location(self, latitude: f64, longitude: f64) -> Self {
+        self.media(types::InputMediaGeoPoint {
+            geo_point: geo_point(latitude, longitude),
+        })
+    }
+
+    /// A place on the map with a name and an address.
+    pub fn venue(self, latitude: f64, longitude: f64, title: impl Into<String>, address: impl Into<String>) -> Self {
+        self.media(types::InputMediaVenue {
+            geo_point: geo_point(latitude, longitude),
+            title: title.into(),
+            address: address.into(),
+            provider: String::new(),
+            venue_id: String::new(),
+            venue_type: String::new(),
+        })
+    }
+
+    /// A phone contact.
+    pub fn contact(
+        self,
+        phone: impl Into<String>,
+        first_name: impl Into<String>,
+        last_name: impl Into<String>,
+    ) -> Self {
+        self.media(types::InputMediaContact {
+            phone_number: phone.into(),
+            first_name: first_name.into(),
+            last_name: last_name.into(),
+            vcard: String::new(),
+        })
+    }
+
+    /// A poll or quiz. See [`NewPoll`](crate::NewPoll).
+    pub fn poll(self, poll: super::NewPoll) -> Self {
+        self.media(poll.into_media())
+    }
+
     fn input_reply_to(&self) -> Option<enums::InputReplyTo> {
         if self.reply_to.is_none() && self.topic.is_none() {
             return None;
@@ -380,6 +446,15 @@ impl InputMessage {
             .into(),
         )
     }
+}
+
+pub(super) fn geo_point(latitude: f64, longitude: f64) -> enums::InputGeoPoint {
+    types::InputGeoPoint {
+        lat: latitude,
+        long: longitude,
+        accuracy_radius: None,
+    }
+    .into()
 }
 
 /// Media that a message carries, to send again.
@@ -457,12 +532,12 @@ fn mime_type(file_name: &str) -> &'static str {
     }
 }
 
-fn random_id() -> i64 {
+pub(super) fn random_id() -> i64 {
     i64::from_le_bytes(tg_crypto::random_array())
 }
 
 /// The messages that a request's answer sent, in the order of their random ids.
-fn sent_messages(updates: &[enums::Update], random_ids: &[i64]) -> Vec<Option<Message>> {
+pub(super) fn sent_messages(updates: &[enums::Update], random_ids: &[i64]) -> Vec<Option<Message>> {
     let mut ids = HashMap::new();
     let mut messages = HashMap::new();
     for update in updates {
@@ -492,7 +567,7 @@ fn sent_messages(updates: &[enums::Update], random_ids: &[i64]) -> Vec<Option<Me
 }
 
 /// The updates in an answer, however it came.
-fn updates_of(updates: &enums::Updates) -> Vec<enums::Update> {
+pub(super) fn updates_of(updates: &enums::Updates) -> Vec<enums::Update> {
     match updates {
         enums::Updates::Updates(updates) => updates.updates.clone(),
         enums::Updates::Combined(updates) => updates.updates.clone(),
@@ -502,7 +577,7 @@ fn updates_of(updates: &enums::Updates) -> Vec<enums::Update> {
 }
 
 /// The current time, in seconds since 1970, for updates made up here.
-fn now() -> i32 {
+pub(super) fn now() -> i32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_secs() as i32)
@@ -645,7 +720,7 @@ impl Client {
 
     /// Mentions of users by name, which the server takes only with the
     /// user's access hash, from the peer cache.
-    async fn input_entities(
+    pub(super) async fn input_entities(
         &self,
         entities: &[enums::MessageEntity],
     ) -> Result<Option<Vec<enums::MessageEntity>>, Error> {
@@ -1037,7 +1112,7 @@ impl Client {
 }
 
 /// The messages in a list of them, without the empty ones.
-fn messages_of(messages: enums::messages::Messages) -> Vec<Message> {
+pub(super) fn messages_of(messages: enums::messages::Messages) -> Vec<Message> {
     let messages = match messages {
         enums::messages::Messages::Messages(m) => m.messages,
         enums::messages::Messages::Slice(m) => m.messages,
