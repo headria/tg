@@ -89,6 +89,10 @@ pub use client::{
     CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,
     SearchPosition, Transcription,
 };
+pub use client::{
+    CommunityLink, ContactToken, InactiveChat, LinkRequest, LinkRequests, MemberChats, MessageLink, Nearby,
+    SavedPhoneContact, SponsoredPeer,
+};
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};

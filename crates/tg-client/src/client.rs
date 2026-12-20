@@ -80,6 +80,11 @@ pub use bot_tools::{
     AffiliateProgram, AttachMenuBot, BotApp, BotSettings, PopularBots, PreparedInline, PreparedMessage, PreviewInfo,
     PreviewMedia, UrlAuth, UrlAuthAnswer, UrlAuthTarget,
 };
+mod chat_more;
+pub use chat_more::{
+    CommunityLink, ContactToken, InactiveChat, LinkRequest, LinkRequests, MemberChats, MessageLink, Nearby,
+    SavedPhoneContact, SponsoredPeer,
+};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

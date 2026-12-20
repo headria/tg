@@ -27,7 +27,7 @@ impl Client {
     }
 
     /// The chats of an answer that lists them, from the peer cache that it filled.
-    fn chats_of(&self, chats: enums::messages::Chats) -> Vec<CachedPeer> {
+    pub(super) fn chats_of(&self, chats: enums::messages::Chats) -> Vec<CachedPeer> {
         let chats = match chats {
             enums::messages::Chats::Chats(chats) => chats.chats,
             enums::messages::Chats::Slice(chats) => chats.chats,
