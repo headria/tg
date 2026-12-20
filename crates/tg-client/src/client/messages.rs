@@ -1221,7 +1221,9 @@ impl MessageIter {
             _ => None,
         };
         let messages = messages_of(answer);
-        self.done = whole || messages.len() < limit;
+        // A page that doesn't move on would come again forever.
+        let stuck = messages.last().is_some_and(|last| last.id() == self.offset_id);
+        self.done = whole || messages.len() < limit || stuck;
         if let Some(last) = messages.last() {
             self.offset_id = last.id();
             if let Source::Global {

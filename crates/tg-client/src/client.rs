@@ -18,6 +18,7 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 pub use crate::connection::TransportKind;
 mod auth;
 mod chats;
+mod contacts;
 mod files;
 mod messages;
 
@@ -25,6 +26,7 @@ pub use auth::{LoginToken, PasswordToken, SignInError};
 pub use chats::{
     AdminRights, ChatInfo, Dialog, DialogIter, FullChat, Member, MemberFilter, MemberIter, MemberStatus, Permissions,
 };
+pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
 pub use messages::{InputMessage, Message, MessageIter};
 

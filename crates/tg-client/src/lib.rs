@@ -22,8 +22,8 @@
 //! when the account has one, and delivers updates in order, fetching the ones
 //! that were missed. It downloads and uploads files, and sends, edits,
 //! forwards, deletes, lists and searches messages, lists chats and their
-//! members and runs groups and channels, with formatting written as
-//! HTML or Markdown (see [`text`]).
+//! members, runs groups and channels, and keeps contacts and the profile,
+//! with formatting written as HTML or Markdown (see [`text`]).
 
 mod client;
 pub mod connection;
@@ -36,9 +36,9 @@ pub mod text;
 mod updates;
 
 pub use client::{
-    AdminRights, ChatInfo, Client, Config, Dialog, DialogIter, Download, FileLocation, FullChat, InputMessage,
-    LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, PasswordToken, Permissions,
-    SignInError, TransportKind,
+    AdminRights, ChatInfo, Client, Config, Contact, Dialog, DialogIter, Download, FileLocation, FullChat, InputMessage,
+    LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, NewContact, PasswordToken,
+    Permissions, SignInError, TransportKind, UserStatus,
 };
 pub use errors::{Error, RpcError};
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};

@@ -17,7 +17,7 @@ updates in order.
 | `tg-tl` | The generated API (layer 237: 2,702 structs, 689 enums, 913 functions), the serialization traits, and `CollectPeers`, which finds every user and chat inside any value |
 | `tg-crypto` | AES-256-IGE, MTProto 2.0 message encryption, `RSA_PAD`, `pq` factorization, Diffie-Hellman checks, the SRP proof for two-step verification passwords |
 | `tg-mtproto` | Transports (abridged, intermediate, full), the key exchange, the encrypted message envelope, and the session state machine (containers, acknowledgements, RPC results and errors, gzip, salt and bad-message recovery) |
-| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), downloads and uploads files (parts in parallel, big files, files on other data centres with the sign-in copied over), sends, edits, forwards, copies, deletes, pins and fetches messages (text, photos, files, albums, replies, scheduled messages) and reads a chat's history page by page, searches a chat or all chats, lists the chat list (pinned, archived, unread counts), describes chats in full, lists and finds members (by status or name), bans, restricts and promotes them, creates, joins (by username or invite link), leaves, renames, archives and pins chats, exports invite links, writes and reads formatting as HTML or Markdown (entity offsets in UTF-16), keeps a peer cache (access hashes, usernames, phone numbers, Bot API ids) filled from every result and update, and saves and loads the session, update state and peers included |
+| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), downloads and uploads files (parts in parallel, big files, files on other data centres with the sign-in copied over), sends, edits, forwards, copies, deletes, pins and fetches messages (text, photos, files, albums, replies, scheduled messages) and reads a chat's history page by page, searches a chat or all chats, lists the chat list (pinned, archived, unread counts), describes chats in full, lists and finds members (by status or name), bans, restricts and promotes them, creates, joins (by username or invite link), leaves, renames, archives and pins chats, exports invite links, lists, imports, adds and deletes contacts (with when each was last seen), searches people and chats by name, blocks and unblocks, fetches users, their common chats and profile photos, and changes the account's name, bio, username and profile photo, writes and reads formatting as HTML or Markdown (entity offsets in UTF-16), keeps a peer cache (access hashes, usernames, phone numbers, Bot API ids) filled from every result and update, and saves and loads the session, update state and peers included |
 
 Everything below the client is free of IO: it turns bytes into bytes, so the
 same code can serve a blocking socket, an async runtime or a test.
@@ -51,8 +51,8 @@ A session file holds the account's keys. Keep it as you would a password.
 2. The session stored in SQLite as well as in a file; message ids and peers that were only seen in part (`min`), through the messages they were seen in.
 3. The rest of the session layer: the time window on message ids, answers to
    the server's state requests, gzip for large requests.
-4. The rest of the high-level methods and types: contacts, reactions, polls,
-   forum topics, inline queries and callbacks.
+4. The rest of the high-level methods and types: reactions, polls, forum
+   topics, inline queries and callbacks.
 5. The Bot API surface, over MTProto and over HTTPS.
 6. More ways to connect: the obfuscated and padded transports, proxies.
 
@@ -93,7 +93,8 @@ Then `cargo run -p tg-client --example updates` prints updates as they arrive
 `cargo run -p tg-client --example send -- --to @username '**Hello**'` sends a
 message written in Markdown (`--html` for HTML, `--file PATH` or `--photo PATH`
 to send one with the text as its caption). `--example dialogs` lists your chats,
-and `-- --members @group` a group's members.
+and `-- --members @group` a group's members. `--example contacts` lists your
+contacts, and `-- --search NAME` finds people and chats.
 
 `cargo run -p tg-mtproto --example handshake` does the key exchange alone,
 over a blocking socket.

@@ -799,7 +799,7 @@ impl Client {
     }
 
     /// The user as requests name it, for member changes.
-    async fn input_user(&self, user: PeerId) -> Result<enums::InputUser, Error> {
+    pub(super) async fn input_user(&self, user: PeerId) -> Result<enums::InputUser, Error> {
         match self.input_peer(user).await? {
             enums::InputPeer::InputPeerSelf => Ok(enums::InputUser::InputUserSelf),
             enums::InputPeer::User(user) => Ok(types::InputUser {
