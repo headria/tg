@@ -28,6 +28,7 @@ mod files;
 mod folder_links;
 mod folders;
 mod invites;
+mod media;
 mod message_tools;
 mod messages;
 mod payments;
@@ -51,6 +52,7 @@ pub use files::{Download, FileLocation};
 pub use folder_links::{FolderLink, FolderLinkInfo};
 pub use folders::Folder;
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
+pub use media::{AudioInfo, VideoInfo};
 pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
 pub use messages::{InputMessage, Message, MessageIter};
 pub use payments::{

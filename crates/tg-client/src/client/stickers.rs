@@ -171,7 +171,7 @@ fn whole_set(answer: enums::messages::StickerSet) -> Result<StickerSet, Error> {
 }
 
 /// The type that a sticker file is sent as, by its extension.
-fn sticker_mime_type(file_name: &str) -> &'static str {
+pub(super) fn sticker_mime_type(file_name: &str) -> &'static str {
     match file_name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("tgs") => "application/x-tgsticker",
         Some("webm") => "video/webm",

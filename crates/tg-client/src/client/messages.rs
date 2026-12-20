@@ -524,7 +524,7 @@ fn input_media(media: &enums::MessageMedia) -> Option<enums::InputMedia> {
 }
 
 /// The type of content that a file's extension says, for the common ones.
-fn mime_type(file_name: &str) -> &'static str {
+pub(super) fn mime_type(file_name: &str) -> &'static str {
     let extension = file_name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())

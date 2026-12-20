@@ -450,6 +450,131 @@ async fn a_file_is_uploaded_and_sent_with_its_caption() {
 }
 
 #[tokio::test]
+async fn media_are_sent_by_kind() {
+    let dc = dc().await;
+    let client = client(&dc).await;
+    let dir = std::env::temp_dir().join(format!("tg-media-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, vec![7u8; 100]).unwrap();
+        path
+    };
+    let me = PeerId::User(ME);
+    let video = tg_client::VideoInfo {
+        duration: 2.5,
+        width: 640,
+        height: 360,
+        supports_streaming: true,
+    };
+    let music = tg_client::AudioInfo {
+        duration: 200,
+        title: Some("Song".into()),
+        performer: Some("Band".into()),
+    };
+    client.send_audio(me, file("song.mp3"), music, "listen").await.unwrap();
+    client.send_voice(me, file("note.ogg"), 4, "").await.unwrap();
+    client.send_video(me, file("clip.mp4"), video, "watch").await.unwrap();
+    client.send_video_note(me, file("round.mp4"), 9, 240).await.unwrap();
+    client.send_animation(me, file("loop.mp4"), video, "").await.unwrap();
+    client.send_sticker(me, file("cat.webp"), "🐱").await.unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let sent: Vec<_> = requests::<functions::messages::SendMedia>(&dc)
+        .into_iter()
+        .map(|request| {
+            let enums::InputMedia::UploadedDocument(document) = request.media else {
+                panic!("not a document: {:?}", request.media)
+            };
+            assert!(!document.force_file);
+            (request.message, document)
+        })
+        .collect();
+    let video_attribute = |round: bool, streaming: bool, duration: f64, w: i32, h: i32| -> enums::DocumentAttribute {
+        types::DocumentAttributeVideo {
+            round_message: round,
+            supports_streaming: streaming,
+            nosound: false,
+            duration,
+            w,
+            h,
+            preload_prefix_size: None,
+            video_start_ts: None,
+            video_codec: None,
+        }
+        .into()
+    };
+    let name =
+        |name: &str| -> enums::DocumentAttribute { types::DocumentAttributeFilename { file_name: name.into() }.into() };
+    assert_eq!(
+        sent.iter()
+            .map(|(text, document)| (text.as_str(), document.mime_type.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("listen", "audio/mpeg"),
+            ("", "audio/ogg"),
+            ("watch", "video/mp4"),
+            ("", "video/mp4"),
+            ("", "video/mp4"),
+            ("", "image/webp"),
+        ]
+    );
+    assert_eq!(
+        sent[0].1.attributes,
+        [
+            types::DocumentAttributeAudio {
+                voice: false,
+                duration: 200,
+                title: Some("Song".into()),
+                performer: Some("Band".into()),
+                waveform: None,
+            }
+            .into(),
+            name("song.mp3"),
+        ]
+    );
+    assert_eq!(
+        sent[1].1.attributes,
+        [types::DocumentAttributeAudio {
+            voice: true,
+            duration: 4,
+            title: None,
+            performer: None,
+            waveform: None,
+        }
+        .into()]
+    );
+    assert_eq!(
+        sent[2].1.attributes,
+        [video_attribute(false, true, 2.5, 640, 360), name("clip.mp4")]
+    );
+    assert!(!sent[2].1.nosound_video);
+    assert_eq!(sent[3].1.attributes, [video_attribute(true, false, 9.0, 240, 240)]);
+    assert_eq!(
+        sent[4].1.attributes,
+        [
+            video_attribute(false, true, 2.5, 640, 360),
+            types::DocumentAttributeAnimated {}.into(),
+            name("loop.mp4"),
+        ]
+    );
+    assert!(sent[4].1.nosound_video);
+    assert_eq!(
+        sent[5].1.attributes,
+        [
+            types::DocumentAttributeSticker {
+                mask: false,
+                alt: "🐱".into(),
+                stickerset: enums::InputStickerSet::Empty,
+                mask_coords: None,
+            }
+            .into(),
+            name("cat.webp"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn an_album_stores_its_uploads_first() {
     let dc = dc().await;
     let client = client(&dc).await;

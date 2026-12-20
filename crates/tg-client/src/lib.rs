@@ -45,9 +45,9 @@ pub mod text;
 mod updates;
 
 pub use client::{
-    AdminLogEvent, AdminLogIter, AdminRights, AnswerVotes, Birthday, BoostIter, BoostStatus, CallbackAnswer, ChatInfo,
-    ChatStories, Client, CommandScope, Config, Contact, Dialog, DialogIter, Discussion, Download, EmojiStatus,
-    FileLocation, Folder, FolderLink, FolderLinkInfo, FoundStickers, FullChat, Gift, GiftOptions, GiftRef,
+    AdminLogEvent, AdminLogIter, AdminRights, AnswerVotes, AudioInfo, Birthday, BoostIter, BoostStatus, CallbackAnswer,
+    ChatInfo, ChatStories, Client, CommandScope, Config, Contact, Dialog, DialogIter, Discussion, Download,
+    EmojiStatus, FileLocation, Folder, FolderLink, FolderLinkInfo, FoundStickers, FullChat, Gift, GiftOptions, GiftRef,
     InlineAnswer, InlineArticle, InlineResult, InlineResults, InputMessage, InviteAdmin, InviteLink, InviteLinkIter,
     InviteLinkSettings, InvoiceRef, Joiner, JoinerIter, LoginToken, Member, MemberFilter, MemberIter, MemberStatus,
     Message, MessageIter, MessageViews, MyBoost, NewContact, NewInvoice, NewPoll, NewSticker, NewStory, OrderInfo,
@@ -55,7 +55,7 @@ pub use client::{
     ReactionCount, Revoked, SavedGift, SavedGiftIter, SendAs, Session, ShippingAddress, ShippingOption, SignInError,
     StarsAmount, StarsTransaction, Sticker, StickerSet, StickerSetKind, Story, StoryEdit, StoryFeed, StoryIter,
     StoryPrivacy, Topic, TopicEdit, TopicIter, TransactionIter, TransactionPeer, TransportKind, UniqueGift, UserStatus,
-    WebApp, WebAppOptions, STARS,
+    VideoInfo, WebApp, WebAppOptions, STARS,
 };
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;
