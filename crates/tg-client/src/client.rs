@@ -22,9 +22,11 @@ mod bots;
 mod chats;
 mod contacts;
 mod files;
+mod folders;
 mod invites;
 mod messages;
 mod polls;
+mod stickers;
 mod topics;
 
 pub use account::{PasswordSet, QrLogin, Session};
@@ -35,9 +37,11 @@ pub use chats::{
 };
 pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
+pub use folders::Folder;
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
 pub use messages::{InputMessage, Message, MessageIter};
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
+pub use stickers::{NewSticker, Sticker, StickerSet, StickerSetKind};
 pub use topics::{Topic, TopicEdit, TopicIter};
 
 use crate::connection::{Connection, Connector};
