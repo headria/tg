@@ -70,7 +70,7 @@ fn peers(list: &[enums::Peer]) -> Vec<PeerId> {
 }
 
 impl Client {
-    async fn input_peers(&self, chats: &[PeerId]) -> Result<Vec<enums::InputPeer>, Error> {
+    pub(super) async fn input_peers(&self, chats: &[PeerId]) -> Result<Vec<enums::InputPeer>, Error> {
         let mut input = Vec::with_capacity(chats.len());
         for chat in chats {
             input.push(self.input_peer(*chat).await?);

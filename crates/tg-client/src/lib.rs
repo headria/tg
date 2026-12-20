@@ -72,6 +72,10 @@ pub use client::{
     ValidatedOrderInfo, VideoInfo, Wallet, WalletAddress, WalletReplacement, WalletState, WalletTransaction,
     WalletTransactionIter, WebApp, WebAppOptions, WorkHours, MINUTES_PER_WEEK, STARS,
 };
+pub use client::{
+    CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,
+    SearchPosition, Transcription,
+};
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};

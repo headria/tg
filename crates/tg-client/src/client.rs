@@ -54,7 +54,12 @@ mod group_calls;
 mod invites;
 mod media;
 mod message_extras;
+mod message_more;
 mod message_tools;
+pub use message_more::{
+    CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,
+    SearchPosition, Transcription,
+};
 mod messages;
 mod music;
 mod notifications;
