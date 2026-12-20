@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use tg_client::dispatcher::{DeletedStory, Event};
-use tg_client::{CachedPeer, Client, NewStory, PeerId, PeerKind, PrivacyRule, StoryEdit, StoryPrivacy};
+use tg_client::{CachedPeer, Client, NewStory, PeerId, PeerKind, PrivacyRule, StoryEdit, StoryPrivacy, StoryViewer};
 use tg_tl::{enums, functions, types, Deserializable, Identifiable, RemoteCall, Serializable};
 
 const ME: i64 = 1000;
@@ -231,6 +231,67 @@ async fn fake() -> FakeDc {
             result(enums::ExportedStoryLink::from(types::ExportedStoryLink {
                 link: "https://t.me/club/s/4".into(),
             }))
+        } else if call.is::<functions::stories::GetStoryViewsList>() {
+            let request = functions::stories::GetStoryViewsList::from_bytes(&call.query).unwrap();
+            let (views, next): (Vec<enums::StoryView>, _) = match request.offset.as_str() {
+                "" => (
+                    vec![
+                        types::StoryView {
+                            blocked: true,
+                            blocked_my_stories_from: true,
+                            user_id: ADA,
+                            date: 5,
+                            reaction: Some(
+                                types::ReactionEmoji {
+                                    emoticon: "👍".into()
+                                }
+                                .into(),
+                            ),
+                        }
+                        .into(),
+                        types::StoryViewPublicForward {
+                            blocked: false,
+                            blocked_my_stories_from: false,
+                            message: fake_message(3, club(), 6, "look"),
+                        }
+                        .into(),
+                    ],
+                    Some("x".to_owned()),
+                ),
+                "x" => (
+                    vec![
+                        types::StoryViewPublicRepost {
+                            blocked: false,
+                            blocked_my_stories_from: true,
+                            peer_id: club(),
+                            story: item(9, "again"),
+                        }
+                        .into(),
+                        // A repost since deleted.
+                        types::StoryViewPublicRepost {
+                            blocked: false,
+                            blocked_my_stories_from: false,
+                            peer_id: club(),
+                            story: types::StoryItemDeleted { id: 10 }.into(),
+                        }
+                        .into(),
+                    ],
+                    Some("y".to_owned()),
+                ),
+                _ => (Vec::new(), Some("z".to_owned())),
+            };
+            result(enums::stories::StoryViewsList::from(types::stories::StoryViewsList {
+                count: 3,
+                views_count: 3,
+                forwards_count: 1,
+                reactions_count: 1,
+                views,
+                chats: Vec::new(),
+                users: Vec::new(),
+                next_offset: next,
+            }))
+        } else if call.is::<functions::stories::ActivateStealthMode>() {
+            updates(Vec::new())
         } else if call.is::<functions::stories::TogglePinnedToTop>()
             || call.is::<functions::stories::IncrementStoryViews>()
         {
@@ -540,5 +601,76 @@ fn story_updates_become_events() {
             chat: PeerId::Channel(CLUB),
             id: 4
         }
+    );
+}
+
+#[tokio::test]
+async fn viewers_are_listed_and_stealth_mode_turned_on() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+
+    let mut viewers = client.story_viewers(PeerId::User(ME), 4);
+    let mut all = Vec::new();
+    while let Some(viewer) = viewers.next().await.unwrap() {
+        all.push(viewer);
+    }
+    assert_eq!(all.len(), 3);
+    // An empty page ends it, even one that names a next.
+    assert!(viewers.next().await.unwrap().is_none());
+    assert_eq!(
+        all[0],
+        StoryViewer::View {
+            user: PeerId::User(ADA),
+            date: 5,
+            reaction: Some(tg_client::Reaction::Emoji("👍".into())),
+            blocked: true,
+            hidden_from: true,
+        }
+    );
+    let StoryViewer::Forward(forward) = &all[1] else {
+        panic!("not a forward: {:?}", all[1])
+    };
+    assert_eq!((forward.id(), forward.text()), (3, "look"));
+    let StoryViewer::Repost(repost) = &all[2] else {
+        panic!("not a repost: {:?}", all[2])
+    };
+    assert_eq!((repost.id, repost.chat), (9, PeerId::Channel(CLUB)));
+
+    let mut some = client
+        .story_viewers(PeerId::Channel(CLUB), 7)
+        .contacts()
+        .reactions_first()
+        .query("ad")
+        .limit(1);
+    assert!(some.next().await.unwrap().is_some());
+    assert!(some.next().await.unwrap().is_none());
+    let pages = requests::<functions::stories::GetStoryViewsList>(&dc);
+    assert_eq!(
+        pages
+            .iter()
+            .map(|page| (
+                page.offset.as_str(),
+                page.limit,
+                page.id,
+                page.just_contacts,
+                page.reactions_first
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("", 100, 4, false, false),
+            ("x", 100, 4, false, false),
+            ("y", 100, 4, false, false),
+            ("", 1, 7, true, true)
+        ]
+    );
+    assert_eq!((pages[0].q.as_deref(), pages[3].q.as_deref()), (None, Some("ad")));
+    assert_eq!(pages[0].peer, enums::InputPeer::InputPeerSelf);
+
+    client.activate_stealth_mode(true, false).await.unwrap();
+    client.activate_stealth_mode(false, true).await.unwrap();
+    let stealth = requests::<functions::stories::ActivateStealthMode>(&dc);
+    assert_eq!(
+        stealth.iter().map(|s| (s.past, s.future)).collect::<Vec<_>>(),
+        [(true, false), (false, true)]
     );
 }

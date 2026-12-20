@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use tg_client::dispatcher::{Event, PreCheckoutQuery, ShippingQuery};
 use tg_client::{
-    CachedPeer, Client, GiftOptions, GiftRef, InvoiceRef, NewInvoice, OrderInfo, PeerId, PeerKind, ShippingAddress,
-    ShippingOption, StarsAmount, TransactionPeer,
+    CachedPeer, Client, GiftCollectionEdit, GiftOptions, GiftRef, InvoiceRef, NewInvoice, OrderInfo, PeerId, PeerKind,
+    ResaleOrder, ShippingAddress, ShippingOption, StarsAmount, TransactionPeer,
 };
 use tg_tl::{enums, functions, types, Deserializable, Identifiable, RemoteCall, Serializable};
 
@@ -125,6 +125,17 @@ fn unique(slug: &str) -> enums::StarGift {
         host_id: None,
         offer_min_stars: None,
         craft_chance_permille: None,
+    }
+    .into()
+}
+
+fn collection(id: i32, title: &str, count: i32) -> enums::StarGiftCollection {
+    types::StarGiftCollection {
+        collection_id: id,
+        title: title.into(),
+        icon: None,
+        gifts_count: count,
+        hash: 0,
     }
     .into()
 }
@@ -341,6 +352,48 @@ async fn fake() -> FakeDc {
                 chats: Vec::new(),
                 users: Vec::new(),
             }))
+        } else if call.is::<functions::payments::GetStarGiftCollections>() {
+            result(enums::payments::StarGiftCollections::from(
+                types::payments::StarGiftCollections {
+                    collections: vec![collection(1, "Best", 2), collection(2, "Rest", 0)],
+                },
+            ))
+        } else if call.is::<functions::payments::CreateStarGiftCollection>() {
+            let request = functions::payments::CreateStarGiftCollection::from_bytes(&call.query).unwrap();
+            result(collection(3, &request.title, request.stargift.len() as i32))
+        } else if call.is::<functions::payments::UpdateStarGiftCollection>() {
+            let request = functions::payments::UpdateStarGiftCollection::from_bytes(&call.query).unwrap();
+            result(collection(
+                request.collection_id,
+                request.title.as_deref().unwrap_or("Best"),
+                1,
+            ))
+        } else if call.is::<functions::payments::ReorderStarGiftCollections>()
+            || call.is::<functions::payments::DeleteStarGiftCollection>()
+        {
+            vec![Action::Result(true.to_bytes())]
+        } else if call.is::<functions::payments::UpdateStarGiftPrice>() {
+            result(no_updates())
+        } else if call.is::<functions::payments::GetResaleStarGifts>() {
+            let request = functions::payments::GetResaleStarGifts::from_bytes(&call.query).unwrap();
+            let (gifts, next) = match request.offset.as_str() {
+                "" => (vec![unique("cake-1"), unique("cake-2")], Some("2".to_owned())),
+                "2" => (vec![unique("cake-3")], Some("3".to_owned())),
+                // An empty page that still names a next one.
+                _ => (Vec::new(), Some("4".to_owned())),
+            };
+            result(enums::payments::ResaleStarGifts::from(
+                types::payments::ResaleStarGifts {
+                    count: 3,
+                    gifts,
+                    next_offset: next,
+                    attributes: None,
+                    attributes_hash: None,
+                    chats: Vec::new(),
+                    counters: None,
+                    users: Vec::new(),
+                },
+            ))
         } else if call.is::<functions::payments::GetUniqueStarGift>() {
             result(enums::payments::UniqueStarGift::from(types::payments::UniqueStarGift {
                 gift: unique("cake-42"),
@@ -801,6 +854,169 @@ async fn received_gifts_are_managed() {
     assert!(matches!(transfer.to_id, enums::InputPeer::Channel(_)));
     let pinned = &requests::<functions::payments::ToggleStarGiftsPinnedToTop>(&dc)[0];
     assert_eq!(pinned.stargift, [club_gift, slug_gift]);
+}
+
+#[tokio::test]
+async fn gifts_are_collected_and_resold() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let me = PeerId::User(ME);
+    let gifts = [GiftRef::Message(11), GiftRef::Slug("cake-42".into())];
+
+    let collections = client.gift_collections(me).await.unwrap();
+    assert_eq!(
+        collections
+            .iter()
+            .map(|c| (c.id, c.title.as_str(), c.gift_count))
+            .collect::<Vec<_>>(),
+        [(1, "Best", 2), (2, "Rest", 0)]
+    );
+    let made = client.create_gift_collection(me, "New", &gifts).await.unwrap();
+    assert_eq!((made.id, made.title.as_str(), made.gift_count), (3, "New", 2));
+    let create = &requests::<functions::payments::CreateStarGiftCollection>(&dc)[0];
+    assert_eq!(
+        create.stargift,
+        [
+            types::InputSavedStarGiftUser { msg_id: 11 }.into(),
+            types::InputSavedStarGiftSlug { slug: "cake-42".into() }.into(),
+        ]
+    );
+
+    let edit = GiftCollectionEdit {
+        title: Some("Top".into()),
+        add: Some(vec![gifts[0].clone()]),
+        remove: Some(vec![gifts[1].clone()]),
+        order: None,
+    };
+    assert_eq!(client.edit_gift_collection(me, 1, edit).await.unwrap().title, "Top");
+    client
+        .edit_gift_collection(me, 2, GiftCollectionEdit::default())
+        .await
+        .unwrap();
+    let edits = requests::<functions::payments::UpdateStarGiftCollection>(&dc);
+    assert_eq!((edits[0].collection_id, edits[0].title.as_deref()), (1, Some("Top")));
+    assert_eq!(
+        edits[0].add_stargift,
+        Some(vec![types::InputSavedStarGiftUser { msg_id: 11 }.into()])
+    );
+    assert_eq!(
+        edits[0].delete_stargift,
+        Some(vec![types::InputSavedStarGiftSlug { slug: "cake-42".into() }.into()])
+    );
+    assert_eq!(edits[0].order, None);
+    assert_eq!(
+        (&edits[1].title, &edits[1].add_stargift, &edits[1].delete_stargift),
+        (&None, &None, &None)
+    );
+    client.reorder_gift_collections(me, &[2, 1]).await.unwrap();
+    assert_eq!(
+        requests::<functions::payments::ReorderStarGiftCollections>(&dc)[0].order,
+        [2, 1]
+    );
+    client.delete_gift_collection(me, 2).await.unwrap();
+    assert_eq!(
+        requests::<functions::payments::DeleteStarGiftCollection>(&dc)[0].collection_id,
+        2
+    );
+
+    let mut in_collection = client.saved_gifts(me).collection(1);
+    in_collection.next().await.unwrap();
+    assert_eq!(
+        requests::<functions::payments::GetSavedStarGifts>(&dc)[0].collection_id,
+        Some(1)
+    );
+
+    let mut on_sale = client.resale_gifts(1, ResaleOrder::Price);
+    let mut slugs = Vec::new();
+    while let Some(gift) = on_sale.next().await.unwrap() {
+        slugs.push(gift.unique.unwrap().slug);
+    }
+    assert_eq!(slugs, ["cake-1", "cake-2", "cake-3"]);
+    // An empty page ends it, even one that names a next.
+    assert!(on_sale.next().await.unwrap().is_none());
+    let mut by_number = client.resale_gifts(1, ResaleOrder::Number).limit(1);
+    assert!(by_number.next().await.unwrap().is_some());
+    assert!(by_number.next().await.unwrap().is_none());
+    let pages = requests::<functions::payments::GetResaleStarGifts>(&dc);
+    assert_eq!(
+        pages
+            .iter()
+            .map(|page| (
+                page.offset.as_str(),
+                page.limit,
+                page.sort_by_price,
+                page.sort_by_num,
+                page.gift_id
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("", 100, true, false, 1),
+            ("2", 100, true, false, 1),
+            ("3", 100, true, false, 1),
+            ("", 1, false, true, 1)
+        ]
+    );
+    assert!(!client
+        .resale_gifts(1, ResaleOrder::Date)
+        .next()
+        .await
+        .unwrap()
+        .is_none());
+    let last = requests::<functions::payments::GetResaleStarGifts>(&dc).pop().unwrap();
+    assert_eq!((last.sort_by_price, last.sort_by_num), (false, false));
+
+    client
+        .set_gift_price(&gifts[1], Some(StarsAmount::stars(500)))
+        .await
+        .unwrap();
+    client.set_gift_price(&gifts[1], None).await.unwrap();
+    let prices = requests::<functions::payments::UpdateStarGiftPrice>(&dc);
+    assert_eq!(
+        prices[0].stargift,
+        types::InputSavedStarGiftSlug { slug: "cake-42".into() }.into()
+    );
+    assert_eq!(
+        (&prices[0].resell_amount, &prices[1].resell_amount),
+        (
+            &types::StarsAmount { amount: 500, nanos: 0 }.into(),
+            &types::StarsAmount { amount: 0, nanos: 0 }.into()
+        )
+    );
+    assert_eq!(
+        StarsAmount {
+            amount: 7,
+            nanos: 0,
+            ton: true
+        }
+        .to_raw(),
+        types::StarsTonAmount { amount: 7 }.into()
+    );
+    assert_eq!(
+        StarsAmount {
+            amount: 7,
+            nanos: 5,
+            ton: false
+        }
+        .to_raw(),
+        types::StarsAmount { amount: 7, nanos: 5 }.into()
+    );
+
+    client.buy_resale_gift("cake-2", PeerId::User(ADA), true).await.unwrap();
+    let forms = requests::<functions::payments::GetPaymentForm>(&dc);
+    let enums::InputInvoice::StarGiftResale(invoice) = &forms.last().unwrap().invoice else {
+        panic!("not a resale invoice")
+    };
+    assert_eq!(
+        (invoice.slug.as_str(), &invoice.to_id, invoice.ton),
+        ("cake-2", &ada(), true)
+    );
+    assert_eq!(
+        requests::<functions::payments::SendStarsForm>(&dc)
+            .last()
+            .unwrap()
+            .form_id,
+        77
+    );
 }
 
 #[test]

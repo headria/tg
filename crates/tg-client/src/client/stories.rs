@@ -676,3 +676,147 @@ fn story_id(story: &enums::StoryItem) -> i32 {
         enums::StoryItem::StoryItem(story) => story.id,
     }
 }
+
+/// Someone who saw a story, or passed it on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoryViewer {
+    /// A user who viewed it, and maybe reacted.
+    View {
+        user: PeerId,
+        date: i32,
+        reaction: Option<crate::Reaction>,
+        /// This account blocked them.
+        blocked: bool,
+        /// This account hides its stories from them.
+        hidden_from: bool,
+    },
+    /// A message that forwarded it to a public chat.
+    Forward(Box<crate::Message>),
+    /// A story that reposted it.
+    Repost(Box<Story>),
+}
+
+impl StoryViewer {
+    /// `None` for a deleted repost.
+    pub fn from_raw(view: &enums::StoryView) -> Option<Self> {
+        Some(match view {
+            enums::StoryView::StoryView(view) => Self::View {
+                user: PeerId::User(view.user_id),
+                date: view.date,
+                reaction: view.reaction.as_ref().and_then(crate::Reaction::from_raw),
+                blocked: view.blocked,
+                hidden_from: view.blocked_my_stories_from,
+            },
+            enums::StoryView::PublicForward(view) => {
+                Self::Forward(Box::new(crate::Message::from(view.message.clone())))
+            }
+            enums::StoryView::PublicRepost(view) => Self::Repost(Box::new(Story::from_raw(
+                PeerId::from_peer(&view.peer_id),
+                &view.story,
+            )?)),
+        })
+    }
+}
+
+impl Client {
+    /// Who saw one of this account's stories, or one of a channel it
+    /// runs, page by page: the latest first, or with
+    /// [`reactions_first`](StoryViewerIter::reactions_first), those who reacted.
+    pub fn story_viewers(&self, chat: PeerId, story_id: i32) -> StoryViewerIter {
+        StoryViewerIter {
+            client: self.clone(),
+            chat,
+            story_id,
+            contacts: false,
+            reactions_first: false,
+            query: None,
+            offset: String::new(),
+            remaining: None,
+            buffer: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// Views stories without being listed as a viewer: those seen in the
+    /// last five minutes if `past`, and the next 25 minutes' if `future`.
+    /// Needs Premium.
+    pub async fn activate_stealth_mode(&self, past: bool, future: bool) -> Result<(), Error> {
+        self.invoke(&functions::stories::ActivateStealthMode { past, future })
+            .await?;
+        Ok(())
+    }
+}
+
+/// A story's viewers, page by page. See [`Client::story_viewers`].
+pub struct StoryViewerIter {
+    client: Client,
+    chat: PeerId,
+    story_id: i32,
+    contacts: bool,
+    reactions_first: bool,
+    query: Option<String>,
+    offset: String,
+    remaining: Option<usize>,
+    buffer: VecDeque<StoryViewer>,
+    done: bool,
+}
+
+impl StoryViewerIter {
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.remaining = Some(limit);
+        self
+    }
+
+    /// Only this account's contacts.
+    pub fn contacts(mut self) -> Self {
+        self.contacts = true;
+        self
+    }
+
+    /// Those who reacted first.
+    pub fn reactions_first(mut self) -> Self {
+        self.reactions_first = true;
+        self
+    }
+
+    /// Only viewers whose names match.
+    pub fn query(mut self, query: impl Into<String>) -> Self {
+        self.query = Some(query.into());
+        self
+    }
+
+    pub async fn next(&mut self) -> Result<Option<StoryViewer>, Error> {
+        if self.remaining == Some(0) {
+            return Ok(None);
+        }
+        if self.buffer.is_empty() && !self.done {
+            self.fetch().await?;
+        }
+        let viewer = self.buffer.pop_front();
+        if let (Some(_), Some(remaining)) = (&viewer, &mut self.remaining) {
+            *remaining -= 1;
+        }
+        Ok(viewer)
+    }
+
+    async fn fetch(&mut self) -> Result<(), Error> {
+        let limit = self.remaining.unwrap_or(BATCH).min(BATCH);
+        let request = functions::stories::GetStoryViewsList {
+            just_contacts: self.contacts,
+            reactions_first: self.reactions_first,
+            forwards_first: false,
+            peer: self.client.input_peer(self.chat).await?,
+            q: self.query.clone(),
+            id: self.story_id,
+            offset: self.offset.clone(),
+            limit: limit as i32,
+        };
+        let enums::stories::StoryViewsList::StoryViewsList(page) = self.client.invoke(&request).await?;
+        match page.next_offset {
+            Some(offset) if !page.views.is_empty() => self.offset = offset,
+            _ => self.done = true,
+        }
+        self.buffer.extend(page.views.iter().filter_map(StoryViewer::from_raw));
+        Ok(())
+    }
+}

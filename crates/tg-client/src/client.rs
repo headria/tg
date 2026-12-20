@@ -28,6 +28,7 @@ mod contacts;
 mod files;
 mod folder_links;
 mod folders;
+mod gift_collections;
 mod invites;
 mod media;
 mod message_tools;
@@ -53,6 +54,7 @@ pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
 pub use folder_links::{FolderLink, FolderLinkInfo};
 pub use folders::Folder;
+pub use gift_collections::{GiftCollection, GiftCollectionEdit, ResaleGiftIter, ResaleOrder};
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
 pub use media::{AudioInfo, PaidMedia, PaidMediaItem, VideoInfo};
 pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
@@ -65,7 +67,9 @@ pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
 pub use privacy::{PrivacyKey, PrivacyRule};
 pub use profile::{Birthday, EmojiStatus, ProfileColor};
 pub use stickers::{FoundStickers, NewSticker, Sticker, StickerSet, StickerSetKind};
-pub use stories::{ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy};
+pub use stories::{
+    ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy, StoryViewer, StoryViewerIter,
+};
 pub use topics::{Topic, TopicEdit, TopicIter};
 
 use crate::connection::{Connection, Connector};

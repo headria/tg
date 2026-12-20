@@ -315,6 +315,27 @@ pub struct StarsAmount {
 }
 
 impl StarsAmount {
+    /// Whole Stars.
+    pub fn stars(amount: i64) -> Self {
+        Self {
+            amount,
+            nanos: 0,
+            ton: false,
+        }
+    }
+
+    pub fn to_raw(self) -> enums::StarsAmount {
+        if self.ton {
+            types::StarsTonAmount { amount: self.amount }.into()
+        } else {
+            types::StarsAmount {
+                amount: self.amount,
+                nanos: self.nanos,
+            }
+            .into()
+        }
+    }
+
     pub fn from_raw(amount: &enums::StarsAmount) -> Self {
         match amount {
             enums::StarsAmount::StarsAmount(amount) => Self {
@@ -713,7 +734,7 @@ impl Client {
     }
 
     /// Asks for an invoice's form, and pays it in Stars.
-    async fn pay_stars_invoice(&self, invoice: enums::InputInvoice) -> Result<enums::Updates, Error> {
+    pub(super) async fn pay_stars_invoice(&self, invoice: enums::InputInvoice) -> Result<enums::Updates, Error> {
         let request = functions::payments::GetPaymentForm {
             invoice: invoice.clone(),
             theme_params: None,
@@ -776,7 +797,7 @@ impl Client {
         self.pay_stars_invoice(invoice.into()).await
     }
 
-    async fn input_gift(&self, gift: &GiftRef) -> Result<enums::InputSavedStarGift, Error> {
+    pub(super) async fn input_gift(&self, gift: &GiftRef) -> Result<enums::InputSavedStarGift, Error> {
         Ok(match gift {
             GiftRef::Message(msg_id) => types::InputSavedStarGiftUser { msg_id: *msg_id }.into(),
             GiftRef::Chat(chat, saved_id) => types::InputSavedStarGiftChat {
@@ -997,6 +1018,7 @@ struct GiftFilter {
     exclude_unlimited: bool,
     exclude_unique: bool,
     sort_by_value: bool,
+    collection: Option<i32>,
 }
 
 /// Received gifts, page by page. See [`Client::saved_gifts`].
@@ -1011,6 +1033,12 @@ pub struct SavedGiftIter {
 }
 
 impl SavedGiftIter {
+    /// Only the gifts in a collection: see [`Client::gift_collections`].
+    pub fn collection(mut self, collection_id: i32) -> Self {
+        self.filter.collection = Some(collection_id);
+        self
+    }
+
     /// Leaves out gifts hidden from the profile.
     pub fn exclude_hidden(mut self) -> Self {
         self.filter.exclude_hidden = true;
@@ -1073,7 +1101,7 @@ impl SavedGiftIter {
             peer_color_available: false,
             exclude_hosted: false,
             peer: self.client.input_peer(self.chat).await?,
-            collection_id: None,
+            collection_id: self.filter.collection,
             offset: self.offset.clone(),
             limit: limit as i32,
         };
