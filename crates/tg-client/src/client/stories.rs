@@ -390,7 +390,7 @@ fn story_in(updates: &[enums::Update], random_id: Option<i64>, id: Option<i32>) 
 }
 
 impl Client {
-    async fn privacy_rules(&self, privacy: &StoryPrivacy) -> Result<Vec<enums::InputPrivacyRule>, Error> {
+    pub(super) async fn privacy_rules(&self, privacy: &StoryPrivacy) -> Result<Vec<enums::InputPrivacyRule>, Error> {
         let mut input = Vec::new();
         for rule in privacy.rules() {
             input.push(self.input_privacy_rule(&rule).await?);

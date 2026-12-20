@@ -175,7 +175,7 @@ fn period(period: &enums::StatsDateRangeDays) -> (i32, i32) {
 impl Client {
     /// Runs a statistics request where it belongs: here, or on the data
     /// centre that a `STATS_MIGRATE` names. Returns where it ran too.
-    async fn invoke_stats<R: RemoteCall>(&self, request: &R) -> Result<(R::Return, i32), Error>
+    pub(super) async fn invoke_stats<R: RemoteCall>(&self, request: &R) -> Result<(R::Return, i32), Error>
     where
         R::Return: CollectPeers,
     {

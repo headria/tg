@@ -98,7 +98,7 @@ pub struct AffiliateProgram {
 }
 
 impl AffiliateProgram {
-    fn from_raw(enums::StarRefProgram::StarRefProgram(raw): enums::StarRefProgram) -> Self {
+    pub(super) fn from_raw(enums::StarRefProgram::StarRefProgram(raw): enums::StarRefProgram) -> Self {
         Self {
             bot_id: raw.bot_id,
             commission_permille: raw.commission_permille,

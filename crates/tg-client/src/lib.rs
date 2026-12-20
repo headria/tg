@@ -77,6 +77,10 @@ pub use client::{
     PreviewMedia, UrlAuth, UrlAuthAnswer, UrlAuthTarget,
 };
 pub use client::{
+    AlbumEdit, ContactPhoto, FoundStories, LatestStory, LiveStory, StoryAlbum, StoryInteraction, StoryInteractions,
+    StorySearch,
+};
+pub use client::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,
     ReactionTag,
 };
@@ -84,6 +88,10 @@ pub use client::{
     AutoSaveScope, BrowserSettings, DownloadPreset, EmailProof, EmailPurpose, EmailVerified, EmojiListKind, GiftThemes,
     Passkey, PassportForm, PasswordReset, PushDevice, ReportReason, SensitiveContent, SentEmail, SessionSettings,
     SimInfo, WebSignIn,
+};
+pub use client::{
+    BankCard, Collectible, CollectibleInfo, ConnectedProgram, ConnectedPrograms, ContactRequirement, GiftDeposit,
+    GiveawayInfo, ProgramOrder, ResaleGifts, ResaleQuery, SuggestedPrograms,
 };
 pub use client::{
     CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,

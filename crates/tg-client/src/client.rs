@@ -85,6 +85,16 @@ pub use chat_more::{
     CommunityLink, ContactToken, InactiveChat, LinkRequest, LinkRequests, MemberChats, MessageLink, Nearby,
     SavedPhoneContact, SponsoredPeer,
 };
+mod payments_more;
+pub use payments_more::{
+    BankCard, Collectible, CollectibleInfo, ConnectedProgram, ConnectedPrograms, ContactRequirement, GiftDeposit,
+    GiveawayInfo, ProgramOrder, ResaleGifts, ResaleQuery, SuggestedPrograms,
+};
+mod story_more;
+pub use story_more::{
+    AlbumEdit, ContactPhoto, FoundStories, LatestStory, LiveStory, StoryAlbum, StoryInteraction, StoryInteractions,
+    StorySearch,
+};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,
