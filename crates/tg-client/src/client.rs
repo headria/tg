@@ -37,6 +37,7 @@ mod invites;
 mod media;
 mod message_tools;
 mod messages;
+mod notifications;
 mod payments;
 mod polls;
 mod privacy;
@@ -71,6 +72,7 @@ pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, J
 pub use media::{AudioInfo, PaidMedia, PaidMediaItem, VideoInfo};
 pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
 pub use messages::{InputMessage, Message, MessageIter};
+pub use notifications::{NotifyScope, NotifySettings, Sound, TopPeerCategory, TopPeers};
 pub use payments::{
     Gift, GiftOptions, GiftRef, InvoiceRef, NewInvoice, OrderInfo, SavedGift, SavedGiftIter, ShippingAddress,
     ShippingOption, StarsAmount, StarsTransaction, TransactionIter, TransactionPeer, UniqueGift, STARS,
