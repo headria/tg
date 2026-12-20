@@ -75,6 +75,11 @@ pub use account_security::{
     EmailProof, EmailPurpose, EmailVerified, Passkey, PassportForm, PasswordReset, ReportReason, SentEmail,
     SessionSettings, SimInfo,
 };
+mod bot_tools;
+pub use bot_tools::{
+    AffiliateProgram, AttachMenuBot, BotApp, BotSettings, PopularBots, PreparedInline, PreparedMessage, PreviewInfo,
+    PreviewMedia, UrlAuth, UrlAuthAnswer, UrlAuthTarget,
+};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

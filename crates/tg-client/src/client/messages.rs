@@ -549,7 +549,7 @@ pub(super) fn geo_point(latitude: f64, longitude: f64) -> enums::InputGeoPoint {
 }
 
 /// Media that a message carries, to send again.
-fn input_media(media: &enums::MessageMedia) -> Option<enums::InputMedia> {
+pub(super) fn input_media(media: &enums::MessageMedia) -> Option<enums::InputMedia> {
     Some(match media {
         enums::MessageMedia::Photo(media) => {
             let enums::Photo::Photo(photo) = media.photo.as_ref()? else {

@@ -80,7 +80,7 @@ pub struct WebApp {
 }
 
 impl WebApp {
-    fn from_raw(result: enums::WebViewResult) -> Self {
+    pub(super) fn from_raw(result: enums::WebViewResult) -> Self {
         let enums::WebViewResult::Url(result) = result;
         Self {
             url: result.url,

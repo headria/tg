@@ -73,6 +73,10 @@ pub use client::{
     WalletTransactionIter, WebApp, WebAppOptions, WorkHours, MINUTES_PER_WEEK, STARS,
 };
 pub use client::{
+    AffiliateProgram, AttachMenuBot, BotApp, BotSettings, PopularBots, PreparedInline, PreparedMessage, PreviewInfo,
+    PreviewMedia, UrlAuth, UrlAuthAnswer, UrlAuthTarget,
+};
+pub use client::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,
     ReactionTag,
 };
