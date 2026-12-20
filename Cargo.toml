@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.75"
+
+[workspace.dependencies]
+tg-tl-parser = { path = "crates/tg-tl-parser" }
+tg-tl-gen = { path = "crates/tg-tl-gen" }
+tg-tl = { path = "crates/tg-tl" }
+tg-crypto = { path = "crates/tg-crypto" }
+tg-mtproto = { path = "crates/tg-mtproto" }
+
+[profile.dev.package.num-bigint]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

@@ -1,0 +1,15 @@
+[package]
+name = "tg-mtproto"
+description = "The MTProto 2.0 protocol without IO: transports, key exchange and encrypted sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tg-tl.workspace = true
+tg-crypto.workspace = true
+flate2 = "1"
+
+[dev-dependencies]
+num-bigint = "0.4"
