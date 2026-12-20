@@ -24,13 +24,16 @@
 //! forwards, deletes, lists and searches messages, lists chats and their
 //! members, runs groups and channels, and keeps contacts and the profile,
 //! with formatting written as HTML or Markdown (see [`text`]). It reads and
-//! writes the Bot API's file ids (see [`file_id`]).
+//! writes the Bot API's file ids (see [`file_id`]), and runs handlers for
+//! updates chosen by filters (see [`dispatcher`]).
 
 mod client;
 pub mod connection;
 pub mod dc;
+pub mod dispatcher;
 mod errors;
 pub mod file_id;
+pub mod filters;
 pub mod keyboard;
 pub mod peers;
 pub mod proxy;

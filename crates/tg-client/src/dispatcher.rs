@@ -1,0 +1,457 @@
+//! Handlers for updates, chosen by filters, as a bot is usually written.
+//!
+//! ```no_run
+//! # async fn example(client: tg_client::Client) -> Result<(), tg_client::Error> {
+//! use tg_client::dispatcher::Dispatcher;
+//! use tg_client::filters;
+//! use tg_client::keyboard::{self, InlineButton};
+//! use tg_client::{CallbackAnswer, InputMessage};
+//!
+//! Dispatcher::new()
+//!     .on_message(filters::command(&["start"]) & filters::private(), |ctx, message| async move {
+//!         let buttons = keyboard::inline([vec![InlineButton::callback("Press me", "pressed")]]);
+//!         let reply = InputMessage::text("Hello!").reply_markup(buttons);
+//!         ctx.client.send_message(message.chat().unwrap(), reply).await?;
+//!         Ok(())
+//!     })
+//!     .on_callback_query(filters::data("pressed"), |ctx, query| async move {
+//!         query.answer(&ctx.client, CallbackAnswer::text("Pressed")).await?;
+//!         Ok(())
+//!     })
+//!     .run(client)
+//!     .await
+//! # }
+//! ```
+//!
+//! Handlers are kept in groups, run in order of their number (0 unless
+//! [`group`](Dispatcher::group) says otherwise). In each group, the first
+//! handler whose filter matches runs; then the next group gets its turn,
+//! unless the handler returned [`StopPropagation`]. Updates are handled
+//! concurrently, a few at a time; [`sequential`](Dispatcher::sequential)
+//! takes them one by one, in order.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tg_tl::{enums, types};
+
+use crate::filters::Filter;
+use crate::peers::PeerId;
+use crate::{CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, Message, Update};
+
+/// What a handler may fail with.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type HandlerResult = Result<(), BoxError>;
+type BoxFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
+
+/// Returned from a handler, as `Err(StopPropagation.into())`, to keep the
+/// groups after its own from seeing the update. Not an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopPropagation;
+
+impl fmt::Display for StopPropagation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("stop propagation")
+    }
+}
+
+impl std::error::Error for StopPropagation {}
+
+/// The signed-in account, as handlers and filters need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Me {
+    pub id: i64,
+    pub username: Option<String>,
+    pub bot: bool,
+}
+
+/// What every handler gets: the client, and who it is signed in as.
+#[derive(Clone)]
+pub struct Context {
+    pub client: Client,
+    pub me: Arc<Me>,
+}
+
+/// A user's press of a button under a bot's message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallbackQuery {
+    pub id: i64,
+    pub user: PeerId,
+    /// The chat of the message whose button it was; `None` for a message
+    /// sent inline, which [`inline_message_id`](Self::inline_message_id) names.
+    pub chat: Option<PeerId>,
+    pub message_id: Option<i32>,
+    pub inline_message_id: Option<enums::InputBotInlineMessageID>,
+    pub data: Option<Vec<u8>>,
+    /// The game's short name, for a game's button.
+    pub game: Option<String>,
+    /// The same for presses in the same chat, as for high scores.
+    pub chat_instance: i64,
+}
+
+impl CallbackQuery {
+    /// The data as text, if it is UTF-8.
+    pub fn data_str(&self) -> Option<&str> {
+        std::str::from_utf8(self.data.as_deref()?).ok()
+    }
+
+    /// Answers it. Every query needs an answer, if only an empty one.
+    pub async fn answer(&self, client: &Client, answer: CallbackAnswer) -> Result<(), Error> {
+        client.answer_callback_query(self.id, answer).await
+    }
+
+    /// Edits the message whose button was pressed, wherever it is.
+    pub async fn edit_message(&self, client: &Client, message: impl Into<InputMessage>) -> Result<(), Error> {
+        match (&self.inline_message_id, self.chat, self.message_id) {
+            (Some(id), _, _) => client.edit_inline_message(id, message).await,
+            (None, Some(chat), Some(id)) => client.edit_message(chat, id, message).await.map(drop),
+            _ => Err(Error::Unexpected("the query names no message")),
+        }
+    }
+}
+
+/// What a user is typing after the bot's username, from any chat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineQuery {
+    pub id: i64,
+    pub user: PeerId,
+    pub query: String,
+    /// What the bot's last answer gave as `next_offset`, for more results.
+    pub offset: String,
+    /// The kind of chat that the user types in, if known.
+    pub chat_type: Option<enums::InlineQueryPeerType>,
+    /// Where the user is, for bots that ask for it.
+    pub location: Option<(f64, f64)>,
+}
+
+impl InlineQuery {
+    pub async fn answer(
+        &self,
+        client: &Client,
+        results: Vec<InlineArticle>,
+        answer: InlineAnswer,
+    ) -> Result<(), Error> {
+        client.answer_inline_query(self.id, results, answer).await
+    }
+}
+
+/// A result of an inline query that a user chose and sent, for bots that
+/// asked @BotFather for these.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChosenInlineResult {
+    pub result_id: String,
+    pub user: PeerId,
+    pub query: String,
+    /// The message that it became, to edit, when it has buttons.
+    pub inline_message_id: Option<enums::InputBotInlineMessageID>,
+}
+
+/// Messages that were deleted. Outside channels and supergroups, the update
+/// doesn't say which chat they were in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedMessages {
+    pub chat: Option<PeerId>,
+    pub ids: Vec<i32>,
+}
+
+/// An update, as handlers see it.
+#[derive(Debug, Clone)]
+pub enum Event {
+    NewMessage(Message),
+    EditedMessage(Message),
+    DeletedMessages(DeletedMessages),
+    CallbackQuery(CallbackQuery),
+    InlineQuery(InlineQuery),
+    ChosenInlineResult(ChosenInlineResult),
+    /// Anything else: see [`Dispatcher::on_raw`].
+    Other,
+}
+
+impl Event {
+    pub fn from_update(update: &enums::Update) -> Self {
+        match update {
+            enums::Update::NewMessage(update) => message_event(&update.message, false),
+            enums::Update::NewChannelMessage(update) => message_event(&update.message, false),
+            enums::Update::EditMessage(update) => message_event(&update.message, true),
+            enums::Update::EditChannelMessage(update) => message_event(&update.message, true),
+            enums::Update::DeleteMessages(update) => Self::DeletedMessages(DeletedMessages {
+                chat: None,
+                ids: update.messages.clone(),
+            }),
+            enums::Update::DeleteChannelMessages(update) => Self::DeletedMessages(DeletedMessages {
+                chat: Some(PeerId::Channel(update.channel_id)),
+                ids: update.messages.clone(),
+            }),
+            enums::Update::BotCallbackQuery(update) => Self::CallbackQuery(CallbackQuery {
+                id: update.query_id,
+                user: PeerId::User(update.user_id),
+                chat: Some(PeerId::from_peer(&update.peer)),
+                message_id: Some(update.msg_id),
+                inline_message_id: None,
+                data: update.data.clone(),
+                game: update.game_short_name.clone(),
+                chat_instance: update.chat_instance,
+            }),
+            enums::Update::InlineBotCallbackQuery(update) => Self::CallbackQuery(CallbackQuery {
+                id: update.query_id,
+                user: PeerId::User(update.user_id),
+                chat: None,
+                message_id: None,
+                inline_message_id: Some(update.msg_id.clone()),
+                data: update.data.clone(),
+                game: update.game_short_name.clone(),
+                chat_instance: update.chat_instance,
+            }),
+            enums::Update::BotInlineQuery(update) => Self::InlineQuery(InlineQuery {
+                id: update.query_id,
+                user: PeerId::User(update.user_id),
+                query: update.query.clone(),
+                offset: update.offset.clone(),
+                chat_type: update.peer_type.clone(),
+                location: update.geo.as_ref().and_then(geo_point),
+            }),
+            enums::Update::BotInlineSend(update) => Self::ChosenInlineResult(ChosenInlineResult {
+                result_id: update.id.clone(),
+                user: PeerId::User(update.user_id),
+                query: update.query.clone(),
+                inline_message_id: update.msg_id.clone(),
+            }),
+            _ => Self::Other,
+        }
+    }
+}
+
+fn message_event(message: &enums::Message, edited: bool) -> Event {
+    if matches!(message, enums::Message::Empty(_)) {
+        return Event::Other;
+    }
+    let message = Message::from(message.clone());
+    if edited {
+        Event::EditedMessage(message)
+    } else {
+        Event::NewMessage(message)
+    }
+}
+
+fn geo_point(geo: &enums::GeoPoint) -> Option<(f64, f64)> {
+    match geo {
+        enums::GeoPoint::GeoPoint(types::GeoPoint { lat, long, .. }) => Some((*lat, *long)),
+        enums::GeoPoint::Empty => None,
+    }
+}
+
+/// One registered handler: it looks at an update and, when its kind and
+/// filter match, returns what to run.
+type Matcher = Arc<dyn Fn(&Context, &Update, &Event) -> Option<BoxFuture> + Send + Sync>;
+
+/// Runs handlers for a client's updates. See [the module](self).
+pub struct Dispatcher {
+    groups: BTreeMap<i32, Vec<Matcher>>,
+    group: i32,
+    workers: usize,
+    on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
+}
+
+impl Default for Dispatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Dispatcher {
+    pub fn new() -> Self {
+        Self {
+            groups: BTreeMap::new(),
+            group: 0,
+            workers: 8,
+            on_error: Arc::new(|error| eprintln!("tg-client: a handler failed: {error}")),
+        }
+    }
+
+    /// Handlers added from now on go in this group.
+    pub fn group(mut self, group: i32) -> Self {
+        self.group = group;
+        self
+    }
+
+    /// How many updates are handled at once.
+    pub fn workers(mut self, workers: usize) -> Self {
+        self.workers = workers.max(1);
+        self
+    }
+
+    /// Handles updates one at a time, in the order they came.
+    pub fn sequential(self) -> Self {
+        self.workers(1)
+    }
+
+    /// What to do with a handler's error, and with errors fetching updates.
+    /// By default they are printed to standard error.
+    pub fn on_error(mut self, on_error: impl Fn(BoxError) + Send + Sync + 'static) -> Self {
+        self.on_error = Arc::new(on_error);
+        self
+    }
+
+    fn add(mut self, matcher: Matcher) -> Self {
+        self.groups.entry(self.group).or_default().push(matcher);
+        self
+    }
+
+    /// New messages, in any chat, the account's own included.
+    pub fn on_message<H, F>(self, filter: Filter<Message>, handler: H) -> Self
+    where
+        H: Fn(Context, Message) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::NewMessage(message) if filter.check(message, ctx) => {
+                Some(Box::pin(handler(ctx.clone(), message.clone())))
+            }
+            _ => None,
+        }))
+    }
+
+    /// Messages that were edited.
+    pub fn on_edited_message<H, F>(self, filter: Filter<Message>, handler: H) -> Self
+    where
+        H: Fn(Context, Message) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::EditedMessage(message) if filter.check(message, ctx) => {
+                Some(Box::pin(handler(ctx.clone(), message.clone())))
+            }
+            _ => None,
+        }))
+    }
+
+    pub fn on_deleted_messages<H, F>(self, handler: H) -> Self
+    where
+        H: Fn(Context, DeletedMessages) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::DeletedMessages(deleted) => Some(Box::pin(handler(ctx.clone(), deleted.clone()))),
+            _ => None,
+        }))
+    }
+
+    /// Presses of buttons under the bot's messages.
+    pub fn on_callback_query<H, F>(self, filter: Filter<CallbackQuery>, handler: H) -> Self
+    where
+        H: Fn(Context, CallbackQuery) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::CallbackQuery(query) if filter.check(query, ctx) => {
+                Some(Box::pin(handler(ctx.clone(), query.clone())))
+            }
+            _ => None,
+        }))
+    }
+
+    pub fn on_inline_query<H, F>(self, filter: Filter<InlineQuery>, handler: H) -> Self
+    where
+        H: Fn(Context, InlineQuery) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::InlineQuery(query) if filter.check(query, ctx) => {
+                Some(Box::pin(handler(ctx.clone(), query.clone())))
+            }
+            _ => None,
+        }))
+    }
+
+    pub fn on_chosen_inline_result<H, F>(self, handler: H) -> Self
+    where
+        H: Fn(Context, ChosenInlineResult) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::ChosenInlineResult(chosen) => Some(Box::pin(handler(ctx.clone(), chosen.clone()))),
+            _ => None,
+        }))
+    }
+
+    /// Every update, as Telegram sent it.
+    pub fn on_raw<H, F>(self, handler: H) -> Self
+    where
+        H: Fn(Context, Update) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, update, _| {
+            Some(Box::pin(handler(ctx.clone(), update.clone())))
+        }))
+    }
+
+    /// Runs the handlers that an update calls for, group by group.
+    pub async fn dispatch(&self, ctx: &Context, update: &Update) {
+        dispatch(&self.groups, &self.on_error, ctx, update).await;
+    }
+
+    /// Reads the client's updates and handles them, until reading fails for
+    /// good: it returns only if the account can't be found out.
+    pub async fn run(self, client: Client) -> Result<(), Error> {
+        let me = client.get_me().await?;
+        let me = match &me {
+            enums::User::User(user) => Me {
+                id: user.id,
+                username: user.username.clone(),
+                bot: user.bot,
+            },
+            enums::User::Empty(user) => Me {
+                id: user.id,
+                username: None,
+                bot: false,
+            },
+        };
+        let ctx = Context {
+            client: client.clone(),
+            me: Arc::new(me),
+        };
+        let groups = Arc::new(self.groups);
+        let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
+        loop {
+            let update = match client.next_update().await {
+                Ok(update) => update,
+                Err(error) => {
+                    (self.on_error)(Box::new(error));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            let permit = workers.clone().acquire_owned().await.expect("never closed");
+            let (groups, on_error, ctx) = (groups.clone(), self.on_error.clone(), ctx.clone());
+            // With one worker, the next update waits here for the permit,
+            // so they are handled in order.
+            tokio::spawn(async move {
+                dispatch(&groups, &on_error, &ctx, &update).await;
+                drop(permit);
+            });
+        }
+    }
+}
+
+async fn dispatch(
+    groups: &BTreeMap<i32, Vec<Matcher>>,
+    on_error: &Arc<dyn Fn(BoxError) + Send + Sync>,
+    ctx: &Context,
+    update: &Update,
+) {
+    let event = Event::from_update(&update.update);
+    for handlers in groups.values() {
+        let Some(run) = handlers.iter().find_map(|matcher| matcher(ctx, update, &event)) else {
+            continue;
+        };
+        match run.await {
+            Ok(()) => {}
+            Err(error) if error.is::<StopPropagation>() => return,
+            Err(error) => on_error(error),
+        }
+    }
+}
