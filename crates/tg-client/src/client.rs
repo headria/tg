@@ -21,6 +21,10 @@ pub use feed::{
     FeedItem, FeedIter, FeedPosition, FeedSettings, ForYou, HiddenChannel, HiddenChannelIter, InterestCategory,
 };
 pub use sponsored::{AdReportResult, SponsoredMessage, SponsoredMessages};
+pub use wallet::{
+    Counterparty, Nft, NftIter, OnrampOrder, PreparedTransfer, Wallet, WalletAddress, WalletState, WalletTransaction,
+    WalletTransactionIter,
+};
 mod account;
 mod ai_tools;
 mod app_config;
@@ -61,6 +65,7 @@ mod stickers;
 mod stories;
 mod story_tools;
 mod topics;
+mod wallet;
 
 pub use account::{PasswordSet, QrLogin, Session};
 pub use app_config::Json;
