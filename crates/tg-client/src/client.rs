@@ -35,6 +35,7 @@ mod games;
 mod gift_collections;
 mod invites;
 mod media;
+mod message_extras;
 mod message_tools;
 mod messages;
 mod notifications;
@@ -45,6 +46,7 @@ mod profile;
 mod stats;
 mod stickers;
 mod stories;
+mod story_tools;
 mod topics;
 
 pub use account::{PasswordSet, QrLogin, Session};
@@ -70,6 +72,7 @@ pub use games::{HighScore, MenuButton};
 pub use gift_collections::{GiftCollection, GiftCollectionEdit, ResaleGiftIter, ResaleOrder};
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
 pub use media::{AudioInfo, PaidMedia, PaidMediaItem, VideoInfo};
+pub use message_extras::{MessageEffect, PostSearchLimits, SavedGif};
 pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
 pub use messages::{InputMessage, Message, MessageIter};
 pub use notifications::{NotifyScope, NotifySettings, Sound, TopPeerCategory, TopPeers};
@@ -88,6 +91,7 @@ pub use stickers::{FoundStickers, NewSticker, Sticker, StickerSet, StickerSetKin
 pub use stories::{
     ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy, StoryViewer, StoryViewerIter,
 };
+pub use story_tools::StoryViews;
 pub use topics::{Topic, TopicEdit, TopicIter};
 
 use crate::connection::{Connection, Connector};

@@ -1117,6 +1117,29 @@ impl Client {
         MessageIter::new(self, Source::UnreadMentions { chat, topic })
     }
 
+    /// Public channel posts with a hashtag, given with or without its `#`.
+    pub fn search_hashtag_posts(&self, hashtag: &str) -> MessageIter {
+        self.search_posts_by(Some(hashtag.trim_start_matches('#').to_owned()), None)
+    }
+
+    /// Public channel posts with some words. Telegram allows only so many
+    /// such searches a day for free: see [`Client::post_search_limits`].
+    pub fn search_posts(&self, query: &str) -> MessageIter {
+        self.search_posts_by(None, Some(query.to_owned()))
+    }
+
+    fn search_posts_by(&self, hashtag: Option<String>, query: Option<String>) -> MessageIter {
+        MessageIter::new(
+            self,
+            Source::Posts {
+                hashtag,
+                query,
+                offset_rate: 0,
+                offset_peer: enums::InputPeer::Empty,
+            },
+        )
+    }
+
     /// The messages in all of this account's chats that contain some text,
     /// newest first.
     pub fn search_global(&self, query: &str) -> MessageIter {
@@ -1225,6 +1248,13 @@ enum Source {
     Global {
         query: String,
         /// Where the last page ended, as the server says.
+        offset_rate: i32,
+        offset_peer: enums::InputPeer,
+    },
+    /// Public channel posts, by a hashtag or by words.
+    Posts {
+        hashtag: Option<String>,
+        query: Option<String>,
         offset_rate: i32,
         offset_peer: enums::InputPeer,
     },
@@ -1415,6 +1445,23 @@ impl MessageIter {
                 };
                 self.client.invoke(&request).await?
             }
+            Source::Posts {
+                hashtag,
+                query,
+                offset_rate,
+                offset_peer,
+            } => {
+                let request = functions::channels::SearchPosts {
+                    hashtag: hashtag.clone(),
+                    query: query.clone(),
+                    offset_rate: *offset_rate,
+                    offset_peer: offset_peer.clone(),
+                    offset_id: self.offset_id,
+                    limit: limit as i32,
+                    allow_paid_stars: None,
+                };
+                self.client.invoke(&request).await?
+            }
         };
         // A plain list is everything there is; a part of it says how much.
         let whole = matches!(answer, enums::messages::Messages::Messages(_));
@@ -1432,9 +1479,14 @@ impl MessageIter {
                 offset_rate,
                 offset_peer,
                 ..
+            }
+            | Source::Posts {
+                offset_rate,
+                offset_peer,
+                ..
             } = &mut self.source
             {
-                // A global search goes on from the last message's chat.
+                // A search across chats goes on from the last message's chat.
                 *offset_rate = next_rate.unwrap_or(last.date());
                 *offset_peer = last
                     .chat()
