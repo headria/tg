@@ -72,6 +72,8 @@ mod story_tools;
 mod takeout;
 mod topics;
 mod wallet;
+mod wallet_keys;
+pub use wallet_keys::{OwnershipProof, ProofChallenge, TonConnectRequest, WalletReplacement};
 
 pub use account::{PasswordSet, QrLogin, Session};
 pub use app_config::Json;
