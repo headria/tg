@@ -46,9 +46,9 @@ mod updates;
 pub use client::{
     AdminRights, AnswerVotes, CallbackAnswer, ChatInfo, Client, CommandScope, Config, Contact, Dialog, DialogIter,
     Download, FileLocation, FullChat, InlineAnswer, InlineArticle, InlineResult, InlineResults, InputMessage,
-    LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, NewContact, NewPoll,
-    PasswordToken, Permissions, PollResults, Reaction, ReactionCount, SignInError, Topic, TopicEdit, TopicIter,
-    TransportKind, UserStatus,
+    InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, LoginToken, Member, MemberFilter,
+    MemberIter, MemberStatus, Message, MessageIter, NewContact, NewPoll, PasswordToken, Permissions, PollResults,
+    Reaction, ReactionCount, Revoked, SignInError, Topic, TopicEdit, TopicIter, TransportKind, UserStatus,
 };
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;

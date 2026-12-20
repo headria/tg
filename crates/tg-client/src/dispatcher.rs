@@ -41,7 +41,7 @@ use tg_tl::{enums, types};
 
 use crate::filters::Filter;
 use crate::peers::PeerId;
-use crate::{CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, Message, Update};
+use crate::{CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, InviteLink, Message, Update};
 
 /// What a handler may fail with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -150,6 +150,32 @@ pub struct ChosenInlineResult {
     pub inline_message_id: Option<enums::InputBotInlineMessageID>,
 }
 
+/// Someone asked to join a group or channel that the bot is an admin of,
+/// by a link that needs approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub chat: PeerId,
+    pub user: PeerId,
+    /// When they asked, in seconds since 1970.
+    pub date: i32,
+    /// What they wrote with the request.
+    pub about: String,
+    /// The link they used.
+    pub link: Option<InviteLink>,
+}
+
+impl JoinRequest {
+    /// Lets them in.
+    pub async fn approve(&self, client: &Client) -> Result<(), Error> {
+        client.answer_join_request(self.chat, self.user, true).await
+    }
+
+    /// Turns them away.
+    pub async fn decline(&self, client: &Client) -> Result<(), Error> {
+        client.answer_join_request(self.chat, self.user, false).await
+    }
+}
+
 /// Messages that were deleted. Outside channels and supergroups, the update
 /// doesn't say which chat they were in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +193,7 @@ pub enum Event {
     CallbackQuery(CallbackQuery),
     InlineQuery(InlineQuery),
     ChosenInlineResult(ChosenInlineResult),
+    JoinRequest(JoinRequest),
     /// Anything else: see [`Dispatcher::on_raw`].
     Other,
 }
@@ -219,6 +246,13 @@ impl Event {
                 user: PeerId::User(update.user_id),
                 query: update.query.clone(),
                 inline_message_id: update.msg_id.clone(),
+            }),
+            enums::Update::BotChatInviteRequester(update) => Self::JoinRequest(JoinRequest {
+                chat: PeerId::from_peer(&update.peer),
+                user: PeerId::User(update.user_id),
+                date: update.date,
+                about: update.about.clone(),
+                link: InviteLink::from_raw(&update.invite),
             }),
             _ => Self::Other,
         }
@@ -374,6 +408,20 @@ impl Dispatcher {
     {
         self.add(Arc::new(move |ctx, _, event| match event {
             Event::ChosenInlineResult(chosen) => Some(Box::pin(handler(ctx.clone(), chosen.clone()))),
+            _ => None,
+        }))
+    }
+
+    /// Requests to join chats that the bot is an admin of.
+    pub fn on_join_request<H, F>(self, filter: Filter<JoinRequest>, handler: H) -> Self
+    where
+        H: Fn(Context, JoinRequest) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::JoinRequest(request) if filter.check(request, ctx) => {
+                Some(Box::pin(handler(ctx.clone(), request.clone())))
+            }
             _ => None,
         }))
     }

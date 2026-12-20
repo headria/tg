@@ -21,6 +21,7 @@ mod bots;
 mod chats;
 mod contacts;
 mod files;
+mod invites;
 mod messages;
 mod polls;
 mod topics;
@@ -32,6 +33,7 @@ pub use chats::{
 };
 pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
+pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
 pub use messages::{InputMessage, Message, MessageIter};
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
 pub use topics::{Topic, TopicEdit, TopicIter};
