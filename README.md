@@ -5,7 +5,7 @@ talking to Telegram: raw MTProto, the client API for user accounts, and the
 Bot API, with feature parity with [Kurigram](https://github.com/kurigram-org/kurigram).
 
 It is at an early stage. The protocol foundation is here, and a client that
-connects and runs raw API requests. There is no login yet.
+connects, signs in as a bot or a user, and runs raw API requests.
 
 ## What works
 
@@ -14,9 +14,9 @@ connects and runs raw API requests. There is no login yet.
 | `tg-tl-parser` | Parser for Telegram's TL schema files |
 | `tg-tl-gen` | Generates Rust types and their serialization from a schema |
 | `tg-tl` | The generated API (layer 237: 2,702 structs, 689 enums, 913 functions) and the serialization traits |
-| `tg-crypto` | AES-256-IGE, MTProto 2.0 message encryption, `RSA_PAD`, `pq` factorization, Diffie-Hellman checks |
+| `tg-crypto` | AES-256-IGE, MTProto 2.0 message encryption, `RSA_PAD`, `pq` factorization, Diffie-Hellman checks, the SRP proof for two-step verification passwords |
 | `tg-mtproto` | Transports (abridged, intermediate, full), the key exchange, the encrypted message envelope, and the session state machine (containers, acknowledgements, RPC results and errors, gzip, salt and bad-message recovery) |
-| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, and saves and loads the session |
+| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, and saves and loads the session |
 
 Everything below the client is free of IO: it turns bytes into bytes, so the
 same code can serve a blocking socket, an async runtime or a test.
@@ -29,6 +29,10 @@ let session = SessionData::load("my.session")?;
 let client = Client::connect(Config::new(api_id, api_hash), session).await?;
 client.session().await.save("my.session")?;
 
+if !client.is_authorized().await? {
+    client.bot_sign_in(&bot_token).await?;
+    client.session().await.save("my.session")?;
+}
 let config = client.invoke(&functions::help::GetConfig {}).await?;
 ```
 
@@ -36,10 +40,10 @@ A session file holds the account's keys. Keep it as you would a password.
 
 ## What is next
 
-1. Login for users and bots, and 2FA (SRP).
+1. Updates with gap recovery, and peers with their access hashes cached.
 2. The rest of the session layer: the time window on message ids, answers to
    the server's state requests, gzip for large requests.
-3. Updates with gap recovery, files, then the high-level methods and types.
+3. Files, then the high-level methods and types.
 4. The Bot API surface, over MTProto and over HTTPS.
 5. More ways to connect: the obfuscated and padded transports, proxies.
 
@@ -64,6 +68,16 @@ else out. Add `-- --tcp` for a TCP connection and `-- --prod` for the
 production servers. Without a real `TG_API_ID` from <https://my.telegram.org>
 the server answers every request with `CONNECTION_API_ID_INVALID`, which
 still shows that the connection and the encrypted session work.
+
+To sign in for real, with an `api_id` and `api_hash` from
+<https://my.telegram.org>:
+
+```sh
+TG_API_ID=12345 TG_API_HASH=... cargo run -p tg-client --example login           # by phone number
+TG_API_ID=12345 TG_API_HASH=... cargo run -p tg-client --example login -- --bot  # with a bot token
+```
+
+It saves the session to `login.session`, so the next run is already signed in.
 
 `cargo run -p tg-mtproto --example handshake` does the key exchange alone,
 over a blocking socket.

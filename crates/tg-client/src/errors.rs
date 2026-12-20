@@ -111,6 +111,10 @@ pub enum Error {
     UnknownDc(i32),
     /// The transport is not compiled in.
     TransportUnavailable(&'static str),
+    /// The two-step verification proof could not be computed.
+    Srp(tg_crypto::srp::Error),
+    /// The server answered with something that this client can't handle.
+    Unexpected(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -132,6 +136,8 @@ impl fmt::Display for Error {
             Self::Protocol(e) => write!(f, "{e}"),
             Self::Http(e) => write!(f, "https request failed: {e}"),
             Self::UnknownDc(dc) => write!(f, "no known address for data centre {dc}"),
+            Self::Srp(e) => write!(f, "{e}"),
+            Self::Unexpected(what) => write!(f, "unexpected answer: {what}"),
             Self::TransportUnavailable(name) => write!(f, "the {name} transport is not compiled in"),
         }
     }

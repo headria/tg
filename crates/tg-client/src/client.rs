@@ -15,6 +15,10 @@ use tg_mtproto::{authentication, plain, MsgIdGenerator};
 use tg_tl::{functions, Deserializable, RemoteCall, Serializable};
 
 pub use crate::connection::TransportKind;
+mod auth;
+
+pub use auth::{LoginToken, PasswordToken, SignInError};
+
 use crate::connection::{Connection, Connector};
 use crate::sender::{self, SenderHandle};
 use crate::{dc, Error, SessionData};

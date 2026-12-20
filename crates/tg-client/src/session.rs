@@ -17,6 +17,10 @@ pub struct SessionData {
     pub test_mode: bool,
     /// The authorization key for each data centre that has one.
     pub auth_keys: BTreeMap<i32, [u8; 256]>,
+    /// The account that the session is signed in as, once it is.
+    pub user_id: Option<i64>,
+    /// Whether that account is a bot.
+    pub bot: bool,
 }
 
 const HEADER: &str = "tg-session 1";
@@ -55,6 +59,9 @@ impl SessionData {
             out.push_str(&format!("dc {dc_id}\n"));
         }
         out.push_str(&format!("test {}\n", self.test_mode as u8));
+        if let Some(user_id) = self.user_id {
+            out.push_str(&format!("user {user_id} {}\n", self.bot as u8));
+        }
         for (dc_id, key) in &self.auth_keys {
             out.push_str(&format!("key {dc_id} "));
             for byte in key {
@@ -77,6 +84,10 @@ impl SessionData {
             match parts.next()? {
                 "dc" => out.dc_id = Some(parts.next()?.parse().ok()?),
                 "test" => out.test_mode = parts.next()? == "1",
+                "user" => {
+                    out.user_id = Some(parts.next()?.parse().ok()?);
+                    out.bot = parts.next()? == "1";
+                }
                 "key" => {
                     let dc_id = parts.next()?.parse().ok()?;
                     let hex = parts.next()?;
@@ -105,6 +116,8 @@ impl fmt::Debug for SessionData {
             .field("dc_id", &self.dc_id)
             .field("test_mode", &self.test_mode)
             .field("auth_keys", &self.auth_keys.keys().collect::<Vec<_>>())
+            .field("user_id", &self.user_id)
+            .field("bot", &self.bot)
             .finish()
     }
 }
@@ -117,6 +130,8 @@ mod tests {
         let mut session = SessionData {
             dc_id: Some(4),
             test_mode: true,
+            user_id: Some(777_000),
+            bot: true,
             ..Default::default()
         };
         session.auth_keys.insert(2, core::array::from_fn(|i| i as u8));

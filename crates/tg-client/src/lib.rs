@@ -18,7 +18,8 @@
 //! server which application it is, waits out short flood waits, and follows
 //! the server to another data centre when told to.
 //!
-//! There is no login, no update handling and no file transfer yet.
+//! It signs in as a bot or as a user, with a two-step verification password
+//! when the account has one. There is no update handling and no file transfer yet.
 
 mod client;
 pub mod connection;
@@ -27,6 +28,6 @@ mod errors;
 mod sender;
 mod session;
 
-pub use client::{Client, Config, TransportKind, Update};
+pub use client::{Client, Config, LoginToken, PasswordToken, SignInError, TransportKind, Update};
 pub use errors::{Error, RpcError};
 pub use session::SessionData;

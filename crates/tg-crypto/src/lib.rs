@@ -10,6 +10,7 @@ pub mod dh;
 pub mod factorize;
 pub mod message;
 pub mod rsa;
+pub mod srp;
 
 pub use auth_key::AuthKey;
 
