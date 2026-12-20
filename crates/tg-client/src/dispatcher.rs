@@ -41,7 +41,9 @@ use tg_tl::{enums, types};
 
 use crate::filters::Filter;
 use crate::peers::PeerId;
-use crate::{CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, InviteLink, Message, Update};
+use crate::{
+    CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, InviteLink, Message, Story, Update,
+};
 
 /// What a handler may fail with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -184,6 +186,14 @@ pub struct DeletedMessages {
     pub ids: Vec<i32>,
 }
 
+/// A story that was deleted, or that expired for those who can't see it
+/// any more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedStory {
+    pub chat: PeerId,
+    pub id: i32,
+}
+
 /// An update, as handlers see it.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -194,6 +204,9 @@ pub enum Event {
     InlineQuery(InlineQuery),
     ChosenInlineResult(ChosenInlineResult),
     JoinRequest(JoinRequest),
+    /// A story posted or edited.
+    Story(Story),
+    DeletedStory(DeletedStory),
     /// Anything else: see [`Dispatcher::on_raw`].
     Other,
 }
@@ -254,6 +267,16 @@ impl Event {
                 about: update.about.clone(),
                 link: InviteLink::from_raw(&update.invite),
             }),
+            enums::Update::Story(update) => {
+                let chat = PeerId::from_peer(&update.peer);
+                match (Story::from_raw(chat, &update.story), &update.story) {
+                    (Some(story), _) => Self::Story(story),
+                    (None, enums::StoryItem::Deleted(deleted)) => {
+                        Self::DeletedStory(DeletedStory { chat, id: deleted.id })
+                    }
+                    (None, _) => Self::Other,
+                }
+            }
             _ => Self::Other,
         }
     }
@@ -422,6 +445,30 @@ impl Dispatcher {
             Event::JoinRequest(request) if filter.check(request, ctx) => {
                 Some(Box::pin(handler(ctx.clone(), request.clone())))
             }
+            _ => None,
+        }))
+    }
+
+    /// Stories posted or edited by those this account follows, or by itself.
+    pub fn on_story<H, F>(self, filter: Filter<Story>, handler: H) -> Self
+    where
+        H: Fn(Context, Story) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::Story(story) if filter.check(story, ctx) => Some(Box::pin(handler(ctx.clone(), story.clone()))),
+            _ => None,
+        }))
+    }
+
+    /// Stories deleted.
+    pub fn on_deleted_story<H, F>(self, handler: H) -> Self
+    where
+        H: Fn(Context, DeletedStory) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.add(Arc::new(move |ctx, _, event| match event {
+            Event::DeletedStory(deleted) => Some(Box::pin(handler(ctx.clone(), deleted.clone()))),
             _ => None,
         }))
     }

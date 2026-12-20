@@ -44,12 +44,13 @@ pub mod text;
 mod updates;
 
 pub use client::{
-    AdminRights, AnswerVotes, CallbackAnswer, ChatInfo, Client, CommandScope, Config, Contact, Dialog, DialogIter,
-    Download, FileLocation, Folder, FullChat, InlineAnswer, InlineArticle, InlineResult, InlineResults, InputMessage,
-    InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, LoginToken, Member, MemberFilter,
-    MemberIter, MemberStatus, Message, MessageIter, NewContact, NewPoll, NewSticker, PasswordSet, PasswordToken,
-    Permissions, PollResults, QrLogin, Reaction, ReactionCount, Revoked, Session, SignInError, Sticker, StickerSet,
-    StickerSetKind, Topic, TopicEdit, TopicIter, TransportKind, UserStatus,
+    AdminRights, AnswerVotes, CallbackAnswer, ChatInfo, ChatStories, Client, CommandScope, Config, Contact, Dialog,
+    DialogIter, Download, FileLocation, Folder, FullChat, InlineAnswer, InlineArticle, InlineResult, InlineResults,
+    InputMessage, InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, LoginToken, Member,
+    MemberFilter, MemberIter, MemberStatus, Message, MessageIter, NewContact, NewPoll, NewSticker, NewStory,
+    PasswordSet, PasswordToken, Permissions, PollResults, QrLogin, Reaction, ReactionCount, Revoked, Session,
+    SignInError, Sticker, StickerSet, StickerSetKind, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy, Topic,
+    TopicEdit, TopicIter, TransportKind, UserStatus,
 };
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;

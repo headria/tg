@@ -27,6 +27,7 @@ mod invites;
 mod messages;
 mod polls;
 mod stickers;
+mod stories;
 mod topics;
 
 pub use account::{PasswordSet, QrLogin, Session};
@@ -42,6 +43,7 @@ pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, J
 pub use messages::{InputMessage, Message, MessageIter};
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
 pub use stickers::{NewSticker, Sticker, StickerSet, StickerSetKind};
+pub use stories::{ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy};
 pub use topics::{Topic, TopicEdit, TopicIter};
 
 use crate::connection::{Connection, Connector};
