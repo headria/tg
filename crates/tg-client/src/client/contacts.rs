@@ -360,6 +360,36 @@ impl Client {
         }
     }
 
+    /// Makes one of the account's earlier profile photos the current one,
+    /// or with `fallback`, the one shown to those who may not see it; or
+    /// with a `bot` it owns, that bot's.
+    pub async fn reuse_profile_photo(
+        &self,
+        photo: &types::Photo,
+        fallback: bool,
+        bot: Option<PeerId>,
+    ) -> Result<types::Photo, Error> {
+        let bot = match bot {
+            Some(bot) => Some(self.input_user(bot).await?),
+            None => None,
+        };
+        let request = functions::photos::UpdateProfilePhoto {
+            fallback,
+            bot,
+            id: types::InputPhoto {
+                id: photo.id,
+                access_hash: photo.access_hash,
+                file_reference: photo.file_reference.clone(),
+            }
+            .into(),
+        };
+        let enums::photos::Photo::Photo(answer) = self.invoke(&request).await?;
+        match answer.photo {
+            enums::Photo::Photo(photo) => Ok(photo),
+            enums::Photo::Empty(_) => Err(Error::Unexpected("the profile photo came back empty")),
+        }
+    }
+
     /// Deletes some of the account's profile photos.
     pub async fn delete_profile_photos(&self, photos: &[types::Photo]) -> Result<(), Error> {
         let request = functions::photos::DeletePhotos {

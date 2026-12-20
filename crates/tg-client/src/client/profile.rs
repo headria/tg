@@ -199,6 +199,15 @@ impl Client {
         Ok(())
     }
 
+    /// Suggests to a contact the birthday that they could show.
+    pub async fn suggest_birthday(&self, user: PeerId, birthday: Birthday) -> Result<(), Error> {
+        let request = functions::users::SuggestBirthday {
+            id: self.input_user(user).await?,
+            birthday: birthday.to_raw(),
+        };
+        self.invoke(&request).await.map(drop)
+    }
+
     /// The contacts with a birthday around today, with the day.
     pub async fn contact_birthdays(&self) -> Result<Vec<(PeerId, Birthday)>, Error> {
         let enums::contacts::ContactBirthdays::ContactBirthdays(answer) =

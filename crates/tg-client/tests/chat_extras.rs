@@ -250,6 +250,21 @@ async fn fake() -> FakeDc {
                 }
                 .into()],
             }))
+        } else if call.is::<functions::messages::GetChats>() {
+            let request = functions::messages::GetChats::from_bytes(&call.query).unwrap();
+            assert_eq!(request.id, [78, 77]);
+            // Group 78 is gone: the answer leaves it out.
+            result(enums::messages::Chats::from(types::messages::Chats {
+                chats: vec![fake_group(77, "Family", 4)],
+            }))
+        } else if call.is::<functions::channels::GetChannels>() {
+            result(enums::messages::Chats::from(types::messages::ChatsSlice {
+                count: 2,
+                chats: vec![
+                    fake_channel(BLOG, BLOG * 7, "Blog", "blog", false),
+                    fake_channel(GROUP, GROUP * 7, "Group", "group", true),
+                ],
+            }))
         } else if call.is::<functions::users::GetFullUser>() {
             vec![Action::Result(full_ada())]
         } else if call.is::<functions::messages::EditChatParticipantRank>()
@@ -506,6 +521,64 @@ async fn member_tags_and_reactions() {
         (input_group(), input_user_peer(ADA))
     );
     assert_eq!(requests::<functions::messages::DeleteParticipantReaction>(&dc).len(), 1);
+}
+
+#[tokio::test]
+async fn chats_by_id() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+
+    let chats = client
+        .get_chats(&[
+            PeerId::Channel(GROUP),
+            PeerId::Chat(78),
+            PeerId::User(ADA),
+            PeerId::Chat(77),
+            PeerId::Channel(BLOG),
+        ])
+        .await
+        .unwrap();
+    let titles: Vec<Option<String>> = chats
+        .iter()
+        .map(|chat| {
+            chat.as_ref().map(|chat| match chat {
+                enums::Chat::Chat(chat) => chat.title.clone(),
+                enums::Chat::Channel(channel) => channel.title.clone(),
+                other => panic!("{other:?}"),
+            })
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            Some("Group".into()),
+            None,
+            None,
+            Some("Family".into()),
+            Some("Blog".into())
+        ]
+    );
+    let asked = &requests::<functions::channels::GetChannels>(&dc)[0];
+    assert_eq!(
+        asked.id,
+        [
+            types::InputChannel {
+                channel_id: GROUP,
+                access_hash: GROUP * 7
+            }
+            .into(),
+            types::InputChannel {
+                channel_id: BLOG,
+                access_hash: BLOG * 7
+            }
+            .into(),
+        ]
+    );
+
+    // Only what is asked for is asked.
+    assert_eq!(client.get_chats(&[PeerId::User(ADA)]).await.unwrap(), [None]);
+    assert_eq!(requests::<functions::messages::GetChats>(&dc).len(), 1);
+    assert_eq!(requests::<functions::channels::GetChannels>(&dc).len(), 1);
 }
 
 #[tokio::test]

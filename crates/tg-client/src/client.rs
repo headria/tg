@@ -21,6 +21,8 @@ pub use feed::{
     FeedItem, FeedIter, FeedPosition, FeedSettings, ForYou, HiddenChannel, HiddenChannelIter, InterestCategory,
 };
 pub use sponsored::{AdReportResult, SponsoredMessage, SponsoredMessages};
+pub use star_extras::{GiftValue, StarsSubscription, SubscriptionIter, UpgradePreview};
+pub use takeout::{Takeout, TakeoutScope};
 pub use wallet::{
     Counterparty, Nft, NftIter, OnrampOrder, PreparedTransfer, Wallet, WalletAddress, WalletState, WalletTransaction,
     WalletTransactionIter,
@@ -62,10 +64,12 @@ mod polls;
 mod privacy;
 mod profile;
 mod sponsored;
+mod star_extras;
 mod stats;
 mod stickers;
 mod stories;
 mod story_tools;
+mod takeout;
 mod topics;
 mod wallet;
 

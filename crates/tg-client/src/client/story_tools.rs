@@ -3,7 +3,7 @@
 
 use tg_tl::{enums, functions};
 
-use super::{Client, ReactionCount};
+use super::{Client, Reaction, ReactionCount};
 use crate::peers::PeerId;
 use crate::Error;
 
@@ -54,6 +54,24 @@ impl Client {
         };
         let enums::stories::StoryViews::StoryViews(answer) = self.invoke(&request).await?;
         Ok(answer.views.iter().map(StoryViews::from_raw).collect())
+    }
+
+    /// Reacts to a story, or with `None`, takes the reaction back.
+    /// `add_to_recent` puts the reaction among the recently used ones.
+    pub async fn react_to_story(
+        &self,
+        chat: PeerId,
+        story_id: i32,
+        reaction: Option<Reaction>,
+        add_to_recent: bool,
+    ) -> Result<(), Error> {
+        let request = functions::stories::SendReaction {
+            add_to_recent,
+            peer: self.input_peer(chat).await?,
+            story_id,
+            reaction: reaction.map_or(enums::Reaction::Empty, |reaction| reaction.to_raw()),
+        };
+        self.invoke(&request).await.map(drop)
     }
 
     /// Moves a chat's stories out of the list at the top, into the

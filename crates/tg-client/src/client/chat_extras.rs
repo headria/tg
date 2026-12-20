@@ -93,6 +93,24 @@ pub struct ThemeBackdrop {
     pub text_color: i32,
 }
 
+fn chats_of(answer: enums::messages::Chats) -> Vec<enums::Chat> {
+    match answer {
+        enums::messages::Chats::Chats(answer) => answer.chats,
+        enums::messages::Chats::Slice(answer) => answer.chats,
+    }
+}
+
+fn chat_id(chat: &enums::Chat) -> Option<PeerId> {
+    Some(match chat {
+        enums::Chat::Empty(chat) => PeerId::Chat(chat.id),
+        enums::Chat::Chat(chat) => PeerId::Chat(chat.id),
+        enums::Chat::Forbidden(chat) => PeerId::Chat(chat.id),
+        enums::Chat::Channel(chat) => PeerId::Channel(chat.id),
+        enums::Chat::ChannelForbidden(chat) => PeerId::Channel(chat.id),
+        _ => return None,
+    })
+}
+
 impl ChatInfo {
     /// The note this account wrote on a contact, with its formatting.
     pub fn contact_note(&self) -> Option<(String, Vec<enums::MessageEntity>)> {
@@ -148,6 +166,36 @@ impl Client {
             .invoke(&functions::messages::GetPinnedDialogs { folder_id })
             .await?;
         Ok(self.peer_dialogs(answer))
+    }
+
+    /// Groups and channels by id, fresh from the server, in the order
+    /// asked; `None` for a user's id or a chat that the answer leaves out.
+    /// Channels need their access hash in the cache.
+    pub async fn get_chats(&self, chats: &[PeerId]) -> Result<Vec<Option<enums::Chat>>, Error> {
+        let mut groups = Vec::new();
+        let mut channels = Vec::new();
+        for chat in chats {
+            match chat {
+                PeerId::Chat(id) => groups.push(*id),
+                PeerId::Channel(_) => channels.push(self.input_channel(*chat)?),
+                PeerId::User(_) => {}
+            }
+        }
+        let mut found = Vec::new();
+        if !groups.is_empty() {
+            found.extend(chats_of(
+                self.invoke(&functions::messages::GetChats { id: groups }).await?,
+            ));
+        }
+        if !channels.is_empty() {
+            found.extend(chats_of(
+                self.invoke(&functions::channels::GetChannels { id: channels }).await?,
+            ));
+        }
+        Ok(chats
+            .iter()
+            .map(|chat| found.iter().find(|raw| chat_id(raw) == Some(*chat)).cloned())
+            .collect())
     }
 
     /// These chats as the chat list shows them.

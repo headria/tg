@@ -340,6 +340,27 @@ impl Client {
         self.invoke(&request).await
     }
 
+    /// Sends a code to a phone number, to prove that it is the user's, as
+    /// some services, such as Telegram Passport, ask for. Check it with
+    /// [`verify_phone`](Self::verify_phone).
+    pub async fn request_phone_verification_code(&self, phone: &str) -> Result<LoginToken, Error> {
+        let request = functions::account::SendVerifyPhoneCode {
+            phone_number: phone.to_owned(),
+            settings: Self::code_settings(),
+        };
+        LoginToken::from_sent(phone, self.invoke(&request).await?)
+    }
+
+    /// Proves the phone number that the code was sent to.
+    pub async fn verify_phone(&self, token: &LoginToken, code: &str) -> Result<(), Error> {
+        let request = functions::account::VerifyPhone {
+            phone_number: token.phone.clone(),
+            phone_code_hash: token.phone_code_hash.clone(),
+            phone_code: code.to_owned(),
+        };
+        self.invoke(&request).await.map(drop)
+    }
+
     /// Signs in with the code that [`request_login_code`](Self::request_login_code) had sent.
     pub async fn sign_in(&self, token: &LoginToken, code: &str) -> Result<enums::User, SignInError> {
         let request = functions::auth::SignIn {
