@@ -77,6 +77,11 @@ pub use client::{
     ReactionTag,
 };
 pub use client::{
+    AutoSaveScope, BrowserSettings, DownloadPreset, EmailProof, EmailPurpose, EmailVerified, EmojiListKind, GiftThemes,
+    Passkey, PassportForm, PasswordReset, PushDevice, ReportReason, SensitiveContent, SentEmail, SessionSettings,
+    SimInfo, WebSignIn,
+};
+pub use client::{
     CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,
     SearchPosition, Transcription,
 };

@@ -60,12 +60,21 @@ pub use message_more::{
     CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,
     SearchPosition, Transcription,
 };
+mod account_more;
 mod messages;
 mod music;
 mod notifications;
 mod payment_forms;
 mod payments;
 mod polls;
+pub use account_more::{
+    AutoSaveScope, BrowserSettings, DownloadPreset, EmojiListKind, GiftThemes, PushDevice, SensitiveContent, WebSignIn,
+};
+mod account_security;
+pub use account_security::{
+    EmailProof, EmailPurpose, EmailVerified, Passkey, PassportForm, PasswordReset, ReportReason, SentEmail,
+    SessionSettings, SimInfo,
+};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

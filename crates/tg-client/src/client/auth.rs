@@ -49,7 +49,11 @@ impl LoginToken {
         &self.phone
     }
 
-    fn from_sent(phone: &str, sent: enums::auth::SentCode) -> Result<Self, Error> {
+    pub(super) fn code_hash(&self) -> &str {
+        &self.phone_code_hash
+    }
+
+    pub(super) fn from_sent(phone: &str, sent: enums::auth::SentCode) -> Result<Self, Error> {
         match sent {
             enums::auth::SentCode::SentCode(sent) => Ok(Self {
                 phone: phone.to_owned(),
@@ -214,7 +218,7 @@ impl Client {
         }
     }
 
-    fn code_settings() -> enums::CodeSettings {
+    pub(super) fn code_settings() -> enums::CodeSettings {
         types::CodeSettings {
             allow_flashcall: false,
             current_number: false,
