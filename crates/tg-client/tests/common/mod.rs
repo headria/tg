@@ -21,6 +21,7 @@ pub const RPC_RESULT: u32 = 0xf35c6d01;
 pub const INVOKE_WITH_LAYER: u32 = 0xda9b0d0d;
 pub const INIT_CONNECTION: u32 = 0xc1cd5ea9;
 pub const PING_DELAY_DISCONNECT: u32 = 0xf3427b8c;
+const GZIP_PACKED: u32 = 0x3072cfa1;
 /// The salt that the fake insists on. A client that connects with a saved
 /// key doesn't know it, so every connection starts with a refusal.
 pub const SALT: i64 = 0x5a17_5a17;
@@ -76,6 +77,8 @@ pub struct State {
     pub answer_pings: bool,
     /// Answer everything with the transport's "no such key" error.
     pub forget_key: bool,
+    /// How many requests came gzip-packed.
+    pub packed: usize,
     pub handler: Handler,
 }
 
@@ -95,10 +98,16 @@ impl FakeDc {
             pings: 0,
             answer_pings: true,
             forget_key: false,
+            packed: 0,
             handler: Box::new(handler),
         }));
         let shared = state.clone();
-        let msg_ids = Arc::new(AtomicI64::new(0x6000_0000_0000_0001));
+        // From the real clock: the client drops messages that look stale.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let msg_ids = Arc::new(AtomicI64::new(now << 32 | 1));
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -120,6 +129,11 @@ impl FakeDc {
             }
         });
         Self { address, state }
+    }
+
+    /// How many requests came gzip-packed.
+    pub fn packed(&self) -> usize {
+        self.state.lock().unwrap().packed
     }
 
     pub fn connections(&self) -> usize {
@@ -204,6 +218,18 @@ impl Connection {
 
     /// Returns what to send back, or `None` to hang up.
     fn handle(&mut self, msg_id: i64, body: &[u8]) -> Option<Vec<Vec<u8>>> {
+        let unpacked;
+        let body = if body[..4] == GZIP_PACKED.to_le_bytes() {
+            // A long request comes packed, and the server unpacks it.
+            let packed = Vec::<u8>::deserialize(&mut Cursor::new(&body[4..])).unwrap();
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&packed[..]), &mut out).unwrap();
+            self.state.lock().unwrap().packed += 1;
+            unpacked = out;
+            &unpacked[..]
+        } else {
+            body
+        };
         let id = u32::from_le_bytes(body[..4].try_into().unwrap());
         let mut state = self.state.lock().unwrap();
         if id == mt::MsgsAck::CONSTRUCTOR_ID {

@@ -10,20 +10,22 @@
 //!    responses and updates in it as [`Event`]s.
 //!
 //! Along the way it does what the protocol asks of a client: it packs
-//! messages into containers, acknowledges what it received, unpacks gzip,
-//! adopts a new salt, and sends a request again when the server refused the
-//! message for a reason that sending again fixes.
+//! messages into containers, packs large requests with gzip, acknowledges
+//! what it received, unpacks gzip, adopts a new salt, sends a request again
+//! when the server refused the message for a reason that sending again
+//! fixes, drops repeated and stale messages, answers the server's questions
+//! about which messages arrived, and asks again for answers that were lost.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tg_crypto::AuthKey;
 use tg_tl::mtproto::types;
 use tg_tl::{Cursor, Deserializable, Identifiable, RemoteCall, Serializable};
 
 use crate::session::{self, Session};
-use crate::MsgIdGenerator;
 
 const MSG_CONTAINER: u32 = 0x73f1f8dc;
 const RPC_RESULT: u32 = 0xf35c6d01;
@@ -40,6 +42,18 @@ const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024;
 const SEEN_MSG_IDS: usize = 512;
 /// How many times one request is sent again before it fails.
 const MAX_RESENDS: u8 = 5;
+/// Requests longer than this are sent gzip-packed, when that is shorter.
+const GZIP_THRESHOLD: usize = 512;
+/// A message from the server older than this, in seconds, is a replay.
+const MAX_MESSAGE_AGE: i64 = 300;
+/// A message from the server further ahead than this, in seconds, means
+/// that the local clock is behind.
+const MAX_MESSAGE_LEAD: i64 = 30;
+/// Requests that carry file contents, which rarely shrink: not worth packing.
+const UNPACKED_REQUESTS: [u32; 2] = [
+    <tg_tl::functions::upload::SaveFilePart as Identifiable>::CONSTRUCTOR_ID,
+    <tg_tl::functions::upload::SaveBigFilePart as Identifiable>::CONSTRUCTOR_ID,
+];
 
 /// Names a request from [`Mtp::enqueue`] in the [`Event`] that answers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -160,9 +174,14 @@ pub struct Mtp {
     containers: HashMap<i64, Vec<i64>>,
     /// Ids of the server's messages that still need an acknowledgement.
     pending_acks: Vec<i64>,
+    /// Service messages to send with the next packet, such as answers to
+    /// the server's state requests. They expect no answer.
+    service: Vec<Vec<u8>>,
     /// The server's most recent message ids, to drop repeats.
     seen: VecDeque<i64>,
     seen_set: HashSet<i64>,
+    /// The local time of the packet being processed, in seconds since 1970.
+    now: i64,
 }
 
 impl Mtp {
@@ -180,8 +199,10 @@ impl Mtp {
             sent: HashMap::new(),
             containers: HashMap::new(),
             pending_acks: Vec::new(),
+            service: Vec::new(),
             seen: VecDeque::new(),
             seen_set: HashSet::new(),
+            now: 0,
         }
     }
 
@@ -196,16 +217,18 @@ impl Mtp {
 
     /// Whether [`poll_outgoing`](Self::poll_outgoing) has something to send.
     pub fn has_outgoing(&self) -> bool {
-        !self.queue.is_empty() || !self.pending_acks.is_empty()
+        !self.queue.is_empty() || !self.pending_acks.is_empty() || !self.service.is_empty()
     }
 
-    /// Queues a serialized request.
+    /// Queues a serialized request. One longer than 512 bytes goes
+    /// gzip-packed if that makes it shorter.
     ///
     /// # Panics
     ///
     /// If the body's length is not a multiple of four.
     pub fn enqueue(&mut self, body: Vec<u8>) -> RequestId {
         assert_eq!(body.len() % 4, 0, "a request is a whole number of words");
+        let body = gzip_if_shorter(body);
         let request = RequestId(self.next_request);
         self.next_request += 1;
         self.queue.push_back(Pending {
@@ -244,6 +267,13 @@ impl Mtp {
             let mut body = Vec::with_capacity(12 + msg_ids.len() * 8);
             types::MsgsAck::CONSTRUCTOR_ID.serialize(&mut body);
             types::MsgsAck { msg_ids }.serialize(&mut body);
+            size += body.len();
+            let msg_id = self.session.msg_ids().generate();
+            let seq_no = self.session.next_seq_no(false);
+            messages.push((msg_id, seq_no, body));
+        }
+
+        for body in std::mem::take(&mut self.service) {
             size += body.len();
             let msg_id = self.session.msg_ids().generate();
             let seq_no = self.session.next_seq_no(false);
@@ -305,12 +335,52 @@ impl Mtp {
 
     /// Decrypts a packet from the server and returns what it held.
     pub fn process(&mut self, packet: &[u8]) -> Result<Vec<Event>, Error> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or_default();
+        self.process_at(packet, now)
+    }
+
+    /// [`process`](Self::process) at a given time, in seconds since 1970.
+    ///
+    /// A message is checked against the clock as corrected by the server:
+    /// one more than five minutes old is a replay, and is dropped, unless it
+    /// says that the client's own clock is wrong. One more than 30 seconds
+    /// ahead can only be the server's, since it decrypted, so the local
+    /// clock is behind and is corrected.
+    pub fn process_at(&mut self, packet: &[u8], now: i64) -> Result<Vec<Event>, Error> {
         let incoming = self.session.decrypt(packet)?;
+        self.now = now;
         let mut events = Vec::new();
+        let server_time = incoming.msg_id >> 32;
+        let local_time = now + i64::from(self.session.msg_ids().time_offset());
+        if server_time > local_time + MAX_MESSAGE_LEAD {
+            self.session.msg_ids().set_time_offset((server_time - now) as i32);
+        } else if server_time < local_time - MAX_MESSAGE_AGE && !self.corrects_clock(&incoming.body) {
+            return Ok(events);
+        }
         if self.is_new(incoming.msg_id) {
             self.handle(incoming.msg_id, incoming.seq_no, &incoming.body, &mut events, 0)?;
         }
         Ok(events)
+    }
+
+    /// Whether a message says that one of the client's messages that is still
+    /// waiting was refused for its time, which a client with a wrong clock
+    /// must hear however old the message looks.
+    fn corrects_clock(&self, body: &[u8]) -> bool {
+        let mut cursor = Cursor::new(body);
+        if u32::deserialize(&mut cursor).ok() != Some(types::BadMsgNotification::CONSTRUCTOR_ID) {
+            return false;
+        }
+        types::BadMsgNotification::deserialize(&mut cursor)
+            .is_ok_and(|bad| matches!(bad.error_code, 16 | 17) && self.is_waiting(bad.bad_msg_id))
+    }
+
+    /// Whether a message that the client sent has no answer yet.
+    fn is_waiting(&self, msg_id: i64) -> bool {
+        self.sent.contains_key(&msg_id) || self.containers.contains_key(&msg_id)
     }
 
     /// Records a message id from the server. Returns `false` for one that was
@@ -390,12 +460,16 @@ impl Mtp {
             types::BadMsgNotification::CONSTRUCTOR_ID => {
                 let bad = types::BadMsgNotification::deserialize(&mut cursor)?;
                 match bad.error_code {
-                    // The message id was too low or too high: the clocks disagree.
-                    16 | 17 => {
-                        let offset = MsgIdGenerator::offset_from_server_msg_id(msg_id);
-                        self.session.msg_ids().set_time_offset(offset);
+                    // The message id was too low or too high: the clocks
+                    // disagree. Only for a message that is waiting, so that an
+                    // old notice can't move the clock.
+                    16 | 17 if self.is_waiting(bad.bad_msg_id) => {
+                        self.session
+                            .msg_ids()
+                            .set_time_offset(((msg_id >> 32) - self.now) as i32);
                         self.resend(bad.bad_msg_id, bad.error_code, events);
                     }
+                    16 | 17 => {}
                     // The sequence number was too low or too high. A new
                     // message gets the next number, which is above both.
                     32 | 33 => self.resend(bad.bad_msg_id, bad.error_code, events),
@@ -408,24 +482,90 @@ impl Mtp {
                 events.push(Event::NewSession);
             }
             types::MsgDetailedInfo::CONSTRUCTOR_ID => {
-                // The answer to a request was sent before and may have been
-                // lost. Acknowledging it stops the server from telling again.
+                // The answer to a request was sent before. If it arrived, or
+                // the request has its answer some other way, acknowledging it
+                // stops the server from telling again; if not, it was lost.
                 let info = types::MsgDetailedInfo::deserialize(&mut cursor)?;
-                self.pending_acks.push(info.answer_msg_id);
+                if self.seen_set.contains(&info.answer_msg_id) || !self.sent.contains_key(&info.msg_id) {
+                    self.pending_acks.push(info.answer_msg_id);
+                } else {
+                    self.ask_resend(info.answer_msg_id);
+                }
             }
             types::MsgNewDetailedInfo::CONSTRUCTOR_ID => {
                 let info = types::MsgNewDetailedInfo::deserialize(&mut cursor)?;
-                self.pending_acks.push(info.answer_msg_id);
+                if self.seen_set.contains(&info.answer_msg_id) {
+                    self.pending_acks.push(info.answer_msg_id);
+                } else {
+                    self.ask_resend(info.answer_msg_id);
+                }
             }
-            // Acknowledgements and state reports need no action yet.
+            types::MsgsStateReq::CONSTRUCTOR_ID => {
+                let request = types::MsgsStateReq::deserialize(&mut cursor)?;
+                let info = request.msg_ids.iter().map(|id| self.state_of(*id)).collect();
+                let mut answer = Vec::new();
+                types::MsgsStateInfo::CONSTRUCTOR_ID.serialize(&mut answer);
+                types::MsgsStateInfo {
+                    req_msg_id: msg_id,
+                    info,
+                }
+                .serialize(&mut answer);
+                self.service.push(answer);
+            }
+            types::MsgResendReq::CONSTRUCTOR_ID => {
+                // The server lost some of the client's messages: the ones
+                // still waiting go again, as the same messages.
+                let request = types::MsgResendReq::deserialize(&mut cursor)?;
+                let mut lost: Vec<i64> = request
+                    .msg_ids
+                    .iter()
+                    .flat_map(|id| self.containers.get(id).cloned().unwrap_or_else(|| vec![*id]))
+                    .collect();
+                lost.sort_unstable();
+                for id in lost.into_iter().rev() {
+                    if let Some(pending) = self.sent.remove(&id) {
+                        self.queue.push_front(pending);
+                    }
+                }
+            }
+            // Acknowledgements and the server's reports need no action.
             types::MsgsAck::CONSTRUCTOR_ID
-            | types::MsgsStateReq::CONSTRUCTOR_ID
             | types::MsgsStateInfo::CONSTRUCTOR_ID
-            | types::MsgsAllInfo::CONSTRUCTOR_ID
-            | types::MsgResendReq::CONSTRUCTOR_ID => {}
+            | types::MsgsAllInfo::CONSTRUCTOR_ID => {}
             _ => events.push(Event::Update(body.to_vec())),
         }
         Ok(())
+    }
+
+    /// Asks the server to send one of its messages again.
+    fn ask_resend(&mut self, msg_id: i64) {
+        let mut body = Vec::new();
+        types::MsgResendReq::CONSTRUCTOR_ID.serialize(&mut body);
+        types::MsgResendReq { msg_ids: vec![msg_id] }.serialize(&mut body);
+        self.service.push(body);
+    }
+
+    /// What the client knows of one of the server's messages, as
+    /// `msgs_state_info` reports it.
+    fn state_of(&self, msg_id: i64) -> u8 {
+        const NOTHING_KNOWN: u8 = 1;
+        const NOT_RECEIVED: u8 = 2;
+        const NOT_RECEIVED_YET: u8 = 3;
+        const RECEIVED: u8 = 4;
+        const ACKNOWLEDGED: u8 = 8;
+        if self.seen_set.contains(&msg_id) {
+            return if self.pending_acks.contains(&msg_id) {
+                RECEIVED
+            } else {
+                RECEIVED | ACKNOWLEDGED
+            };
+        }
+        match (self.seen.iter().min(), self.seen.iter().max()) {
+            (Some(lowest), _) if msg_id < *lowest => NOTHING_KNOWN,
+            (_, Some(highest)) if msg_id < *highest => NOT_RECEIVED,
+            (None, None) => NOTHING_KNOWN,
+            _ => NOT_RECEIVED_YET,
+        }
     }
 
     fn handle_result(&mut self, req_msg_id: i64, result: &[u8], events: &mut Vec<Event>) -> Result<(), Error> {
@@ -489,6 +629,28 @@ impl Mtp {
         for msg_id in self.requests_in(bad_msg_id) {
             self.respond(msg_id, Err(RequestError::BadMessage { code }), events);
         }
+    }
+}
+
+/// A request gzip-packed, if it is long and packing makes it shorter.
+fn gzip_if_shorter(body: Vec<u8>) -> Vec<u8> {
+    let id = body
+        .get(..4)
+        .map(|id| u32::from_le_bytes(id.try_into().expect("four bytes")));
+    if body.len() <= GZIP_THRESHOLD || id.is_some_and(|id| UNPACKED_REQUESTS.contains(&id)) {
+        return body;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let Ok(packed) = encoder.write_all(&body).and_then(|()| encoder.finish()) else {
+        return body;
+    };
+    let mut wrapped = Vec::with_capacity(packed.len() + 8);
+    GZIP_PACKED.serialize(&mut wrapped);
+    packed.as_slice().serialize(&mut wrapped);
+    if wrapped.len() < body.len() {
+        wrapped
+    } else {
+        body
     }
 }
 

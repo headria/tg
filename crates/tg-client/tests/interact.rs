@@ -906,3 +906,20 @@ async fn files_are_sent_again_by_bot_api_id() {
     assert_eq!(id.to_string(), file_id);
     assert_eq!(id.unique_id().as_deref(), Some("AgADx6gAAvMPCEk"));
 }
+
+#[tokio::test]
+async fn long_requests_reach_the_server_packed() {
+    let dc = dc().await;
+    let client = client(&dc).await;
+    let names: Vec<String> = (0..50).map(|i| format!("command{i}")).collect();
+    let commands: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), "Does the same as the others"))
+        .collect();
+    client
+        .set_bot_commands(&commands, CommandScope::Default, "")
+        .await
+        .unwrap();
+    assert_eq!(dc.packed(), 1);
+    assert_eq!(requests::<functions::bots::SetBotCommands>(&dc)[0].commands.len(), 50);
+}

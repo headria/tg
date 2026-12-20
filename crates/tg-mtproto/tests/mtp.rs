@@ -15,6 +15,13 @@ const MSG_CONTAINER: u32 = 0x73f1f8dc;
 const RPC_RESULT: u32 = 0xf35c6d01;
 const GZIP_PACKED: u32 = 0x3072cfa1;
 
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
 fn auth_key() -> AuthKey {
     AuthKey::from_bytes(core::array::from_fn(|i| (i * 13 + 5) as u8))
 }
@@ -78,7 +85,7 @@ struct Server {
 impl Server {
     fn new() -> Self {
         Self {
-            next_msg_id: 0x6000_0000_0000_0001,
+            next_msg_id: now() << 32 | 1,
         }
     }
 
@@ -536,4 +543,215 @@ fn a_new_connection_sends_unanswered_requests_again_as_the_same_messages() {
     );
     assert_eq!(mtp.pending_requests(), 1);
     let _ = third;
+}
+
+fn unpack(body: &[u8]) -> Vec<u8> {
+    let mut cursor = Cursor::new(body);
+    assert_eq!(u32::deserialize(&mut cursor).unwrap(), GZIP_PACKED);
+    let packed = Vec::<u8>::deserialize(&mut cursor).unwrap();
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&packed[..]), &mut out).unwrap();
+    out
+}
+
+#[test]
+fn long_requests_go_packed_when_that_is_shorter() {
+    let mut mtp = mtp();
+    let short = [7u8; 512].to_vec();
+    let long = [7u8; 4096].to_vec();
+    let mut noise = vec![0u8; 4096];
+    let mut x = 1u32;
+    for byte in noise.iter_mut() {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        *byte = (x >> 24) as u8;
+    }
+    // A file part's contents are sent as they are, however long.
+    let mut part = tg_tl::functions::upload::SaveFilePart {
+        file_id: 1,
+        file_part: 0,
+        bytes: vec![0; 4096],
+    }
+    .to_bytes();
+    part.truncate(part.len() / 4 * 4);
+    for body in [short.clone(), long.clone(), noise.clone(), part.clone()] {
+        mtp.enqueue(body);
+    }
+    let sent = open(&mtp.poll_outgoing().unwrap());
+    assert_eq!(sent[0].body, short);
+    assert!(sent[1].body.len() < 100);
+    assert_eq!(unpack(&sent[1].body), long);
+    assert_eq!(sent[2].body, noise, "what doesn't shrink is sent as it is");
+    assert_eq!(sent[3].body, part);
+}
+
+#[test]
+fn stale_messages_are_dropped_and_a_slow_clock_is_corrected() {
+    let mut mtp = mtp();
+    let server = Server::new();
+    let request = mtp.enqueue_request(&functions::Ping { ping_id: 7 });
+    let sent = open(&mtp.poll_outgoing().unwrap());
+
+    // A replay from ten minutes ago.
+    let old = (now() - 600) << 32 | 1;
+    let packet = server.packet_with_id(old, 1, &rpc_result(sent[0].msg_id, &RESULT));
+    assert_eq!(mtp.process(&packet).unwrap(), []);
+    assert!(!mtp.has_outgoing(), "a dropped message isn't acknowledged");
+
+    // An old notice about a message that isn't waiting doesn't move the clock.
+    let bad = boxed(&types::BadMsgNotification {
+        bad_msg_id: 12345 << 2,
+        bad_msg_seqno: 1,
+        error_code: 16,
+    });
+    assert_eq!(mtp.process(&server.packet_with_id(old + 4, 0, &bad)).unwrap(), []);
+    assert_eq!(mtp.session().clone().msg_ids().time_offset(), 0);
+    // Nor does a fresh one, from 20 seconds ahead.
+    let soon = (now() + 20) << 32 | 1;
+    assert_eq!(mtp.process(&server.packet_with_id(soon, 0, &bad)).unwrap(), []);
+    assert_eq!(mtp.session().clone().msg_ids().time_offset(), 0);
+
+    // A message from a minute ahead: the local clock is behind.
+    let ahead = (now() + 60) << 32 | 1;
+    let packet = server.packet_with_id(ahead, 1, &rpc_result(sent[0].msg_id, &RESULT));
+    let events = mtp.process(&packet).unwrap();
+    assert_eq!(
+        events,
+        [Event::Response {
+            request,
+            result: Ok(RESULT.to_vec())
+        }]
+    );
+    let offset = mtp.session().clone().msg_ids().time_offset();
+    assert!((59..=61).contains(&offset), "{offset}");
+
+    // With the clock corrected, the server's real time is current.
+    let packet = server.packet_with_id(ahead + 8, 0, &boxed(&types::MsgsAck { msg_ids: vec![] }));
+    assert!(mtp.process_at(&packet, now()).is_ok());
+    let later = server.packet_with_id(
+        (now() + 60 - 400) << 32 | 5,
+        0,
+        &boxed(&types::MsgsAck { msg_ids: vec![] }),
+    );
+    assert_eq!(mtp.process_at(&later, now()).unwrap(), []);
+}
+
+#[test]
+fn the_servers_state_requests_are_answered() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+    let (received, packet) = server.packet(&boxed(&types::MsgsAck { msg_ids: vec![] }));
+    mtp.process(&packet).unwrap();
+    let skipped = server.msg_id();
+    let (acked, packet) = server.packet(&boxed(&types::MsgsAck { msg_ids: vec![] }));
+    mtp.process(&packet).unwrap();
+    mtp.poll_outgoing().unwrap();
+    let ahead = server.msg_id() + 400;
+
+    let msg_ids = vec![received - 400, received, skipped, acked, ahead];
+    let (request_id, packet) = server.packet(&boxed(&types::MsgsStateReq {
+        msg_ids: msg_ids.clone(),
+    }));
+    mtp.process(&packet).unwrap();
+    let sent = open(&mtp.poll_outgoing().unwrap());
+    let answer = sent
+        .iter()
+        .find(|sent| sent.body[..4] == types::MsgsStateInfo::CONSTRUCTOR_ID.to_le_bytes())
+        .expect("an answer");
+    assert_eq!(answer.seq_no % 2, 0, "an answer about state isn't content");
+    let info = types::MsgsStateInfo::deserialize(&mut Cursor::new(&answer.body[4..])).unwrap();
+    assert_eq!(info.req_msg_id, request_id);
+    // Nothing known, received and acknowledged, not received, received and
+    // acknowledged, not received yet.
+    assert_eq!(info.info, [1, 12, 2, 12, 3]);
+}
+
+#[test]
+fn lost_messages_are_sent_again_both_ways() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+    let first = mtp.enqueue_request(&functions::Ping { ping_id: 1 });
+    mtp.enqueue_request(&functions::Ping { ping_id: 2 });
+    let sent = open(&mtp.poll_outgoing().unwrap());
+    assert_eq!(sent.len(), 2);
+
+    // The server lost the client's messages: the same messages go again.
+    let (_, packet) = server.packet(&boxed(&types::MsgResendReq {
+        msg_ids: vec![sent[1].msg_id, sent[0].msg_id],
+    }));
+    mtp.process(&packet).unwrap();
+    let again = open(&mtp.poll_outgoing().unwrap());
+    let ids: Vec<i64> = again
+        .iter()
+        .filter(|sent| sent.body[..4] == functions::Ping::CONSTRUCTOR_ID.to_le_bytes())
+        .map(|sent| sent.msg_id)
+        .collect();
+    assert_eq!(ids, [sent[0].msg_id, sent[1].msg_id]);
+
+    // The client lost the answer to the first: it asks for it again.
+    let lost_answer = server.msg_id();
+    let (_, packet) = server.packet(&boxed(&types::MsgDetailedInfo {
+        msg_id: sent[0].msg_id,
+        answer_msg_id: lost_answer,
+        bytes: 16,
+        status: 0,
+    }));
+    mtp.process(&packet).unwrap();
+    let asked = open(&mtp.poll_outgoing().unwrap());
+    let resend = asked
+        .iter()
+        .find(|sent| sent.body[..4] == types::MsgResendReq::CONSTRUCTOR_ID.to_le_bytes())
+        .expect("a request to send again");
+    let request = types::MsgResendReq::deserialize(&mut Cursor::new(&resend.body[4..])).unwrap();
+    assert_eq!(request.msg_ids, [lost_answer]);
+
+    // Once it comes, a later notice about it is only acknowledged.
+    let packet = server.packet_with_id(lost_answer, 1, &rpc_result(sent[0].msg_id, &RESULT));
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: first,
+            result: Ok(RESULT.to_vec())
+        }]
+    );
+    mtp.poll_outgoing().unwrap();
+    let (_, packet) = server.packet(&boxed(&types::MsgNewDetailedInfo {
+        answer_msg_id: lost_answer,
+        bytes: 16,
+        status: 0,
+    }));
+    mtp.process(&packet).unwrap();
+    let after = open(&mtp.poll_outgoing().unwrap());
+    assert!(after
+        .iter()
+        .all(|sent| sent.body[..4] == types::MsgsAck::CONSTRUCTOR_ID.to_le_bytes()));
+    assert!(after.iter().any(|sent| acked_ids(sent).contains(&lost_answer)));
+}
+
+#[test]
+fn a_fast_clock_hears_that_it_is_wrong() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+    let request = mtp.enqueue_request(&functions::Ping { ping_id: 7 });
+    let sent = open(&mtp.poll_outgoing().unwrap());
+    // The local clock is ten minutes fast, so the server's messages look old.
+    let fast = now() + 600;
+    let (_, packet) = server.packet(&rpc_result(sent[0].msg_id, &RESULT));
+    assert_eq!(mtp.process_at(&packet, fast).unwrap(), []);
+
+    // But not the one that says that the request's id was too high.
+    let bad = boxed(&types::BadMsgNotification {
+        bad_msg_id: sent[0].msg_id,
+        bad_msg_seqno: sent[0].seq_no,
+        error_code: 17,
+    });
+    let msg_id = server.msg_id();
+    assert_eq!(
+        mtp.process_at(&server.packet_with_id(msg_id, 0, &bad), fast).unwrap(),
+        []
+    );
+    assert_ne!(mtp.session().clone().msg_ids().time_offset(), 0);
+    let again = open(&mtp.poll_outgoing().unwrap());
+    assert_eq!(again[0].body, functions::Ping { ping_id: 7 }.to_bytes());
+    assert_ne!(again[0].msg_id, sent[0].msg_id);
+    let _ = request;
 }
