@@ -39,6 +39,7 @@ pub mod peers;
 pub mod proxy;
 mod sender;
 mod session;
+pub mod storage;
 pub mod text;
 mod updates;
 

@@ -4,9 +4,15 @@
 //! from the data centre that holds it, and sent in parts of half a megabyte
 //! with `upload.saveFilePart`, or `upload.saveBigFilePart` above 10 MB.
 //! Several parts are in flight at once, on the same connection.
+//!
+//! A popular file may come from one of Telegram's CDN data centres instead,
+//! when the server redirects there: encrypted with AES-256-CTR, and checked
+//! part by part against SHA-256 hashes that the file's own data centre
+//! gives.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinSet;
@@ -174,6 +180,8 @@ pub struct Download {
     client: Client,
     location: enums::InputFileLocation,
     dc_id: Option<i32>,
+    /// Where the file comes from once the server sends it to a CDN.
+    cdn: CdnSlot,
     started: bool,
     done: bool,
     tasks: JoinSet<(i64, Result<Vec<u8>, Error>)>,
@@ -199,7 +207,10 @@ impl Download {
             // The first part says where the file is, if that wasn't known,
             // so it comes alone.
             self.started = true;
-            let part = self.client.fetch_part(&self.location, &mut self.dc_id, 0).await?;
+            let part = self
+                .client
+                .fetch_part(&self.location, &mut self.dc_id, &self.cdn, 0)
+                .await?;
             return Ok(self.hand_out(part));
         }
         loop {
@@ -210,9 +221,10 @@ impl Download {
                 let client = self.client.clone();
                 let location = self.location.clone();
                 let mut dc_id = self.dc_id;
+                let cdn = self.cdn.clone();
                 let offset = self.next_offset;
                 self.tasks
-                    .spawn(async move { (offset, client.fetch_part(&location, &mut dc_id, offset).await) });
+                    .spawn(async move { (offset, client.fetch_part(&location, &mut dc_id, &cdn, offset).await) });
                 self.next_offset += part_size;
             }
             let Some(joined) = self.tasks.join_next().await else {
@@ -261,6 +273,7 @@ impl Client {
             client: self.clone(),
             location: location.location.clone(),
             dc_id: location.dc_id,
+            cdn: CdnSlot::default(),
             started: false,
             done: false,
             tasks: JoinSet::new(),
@@ -294,17 +307,30 @@ impl Client {
         Ok(written)
     }
 
-    /// One part of a file, following the file to its data centre.
+    /// One part of a file, following the file to its data centre, or to
+    /// the CDN that it was sent to.
     async fn fetch_part(
         &self,
         location: &enums::InputFileLocation,
         dc_id: &mut Option<i32>,
+        cdn: &CdnSlot,
         offset: i64,
     ) -> Result<Vec<u8>, Error> {
-        for _ in 0..3 {
+        for _ in 0..4 {
+            let redirected = cdn.lock().unwrap().clone();
+            if let Some(file) = redirected {
+                match self.fetch_cdn_part(&file, offset).await {
+                    // The CDN's token ran out: ask the file's data centre again.
+                    Err(Error::Rpc(error)) if error.is("FILE_TOKEN_INVALID") => {
+                        cdn.lock().unwrap().take();
+                        continue;
+                    }
+                    other => return other,
+                }
+            }
             let request = functions::upload::GetFile {
                 precise: false,
-                cdn_supported: false,
+                cdn_supported: self.cdn_supported(),
                 location: location.clone(),
                 offset,
                 limit: DOWNLOAD_PART,
@@ -318,8 +344,10 @@ impl Client {
                     *dc_id = Some(dc);
                     return Ok(file.bytes);
                 }
-                // Not asked for: `cdn_supported` is off.
-                Ok(enums::upload::File::CdnRedirect(_)) => return Err(Error::Unexpected("a CDN redirect")),
+                Ok(enums::upload::File::CdnRedirect(redirect)) => {
+                    let file = CdnFile::new(redirect, dc)?;
+                    *cdn.lock().unwrap() = Some(Arc::new(file));
+                }
                 Err(Error::Rpc(error)) if error.is("FILE_MIGRATE") && error.value.is_some() => {
                     *dc_id = error.value.and_then(|dc| i32::try_from(dc).ok());
                 }
@@ -327,6 +355,73 @@ impl Client {
             }
         }
         Err(Error::Unexpected("a file that keeps moving between data centres"))
+    }
+
+    /// A part from a CDN, decrypted and checked.
+    async fn fetch_cdn_part(&self, file: &CdnFile, offset: i64) -> Result<Vec<u8>, Error> {
+        for _ in 0..3 {
+            let request = functions::upload::GetCdnFile {
+                file_token: file.token.clone(),
+                offset,
+                limit: DOWNLOAD_PART,
+            };
+            match self.invoke_in_cdn(file.dc_id, &request).await? {
+                enums::upload::CdnFile::CdnFile(part) => {
+                    let mut bytes = part.bytes;
+                    file.decrypt(offset, &mut bytes);
+                    self.check_cdn_part(file, offset, &bytes).await?;
+                    return Ok(bytes);
+                }
+                // The CDN doesn't have this part yet: the file's own data
+                // centre sends it there, and says what its hashes are.
+                enums::upload::CdnFile::ReuploadNeeded(needed) => {
+                    let request = functions::upload::ReuploadCdnFile {
+                        file_token: file.token.clone(),
+                        request_token: needed.request_token,
+                    };
+                    let hashes = self.invoke_in_dc(file.master_dc, &request).await?;
+                    file.add_hashes(hashes);
+                }
+            }
+        }
+        Err(Error::Unexpected("a CDN that keeps asking for the file again"))
+    }
+
+    /// Checks a CDN part against the file's hashes, asking the file's data
+    /// centre for those it hasn't given yet.
+    async fn check_cdn_part(&self, file: &CdnFile, offset: i64, bytes: &[u8]) -> Result<(), Error> {
+        let end = offset + bytes.len() as i64;
+        let mut at = offset;
+        while at < end {
+            let known = file.hashes.lock().unwrap().get(&at).cloned();
+            let (limit, hash) = match known {
+                Some(known) => known,
+                None => {
+                    let request = functions::upload::GetCdnFileHashes {
+                        file_token: file.token.clone(),
+                        offset: at,
+                    };
+                    let hashes = self.invoke_in_dc(file.master_dc, &request).await?;
+                    file.add_hashes(hashes);
+                    file.hashes
+                        .lock()
+                        .unwrap()
+                        .get(&at)
+                        .cloned()
+                        .ok_or(Error::Unexpected("no hash for a part from the CDN"))?
+                }
+            };
+            if limit <= 0 {
+                return Err(Error::Unexpected("a CDN hash for nothing"));
+            }
+            let stop = end.min(at + limit as i64);
+            let piece = &bytes[(at - offset) as usize..(stop - offset) as usize];
+            if tg_crypto::sha256(&[piece])[..] != hash[..] {
+                return Err(Error::CdnHashMismatch { offset: at });
+            }
+            at = stop;
+        }
+        Ok(())
     }
 
     /// Uploads bytes as a file, to attach to a message or set as a photo.
@@ -432,6 +527,62 @@ async fn join_one(tasks: &mut JoinSet<Result<(), Error>>) -> Result<(), Error> {
         Some(Ok(result)) => result,
         Some(Err(panic)) => std::panic::resume_unwind(panic.into_panic()),
         None => Ok(()),
+    }
+}
+
+/// Where a download's file is once the server sent it to a CDN, shared by
+/// the tasks that fetch its parts.
+type CdnSlot = Arc<Mutex<Option<Arc<CdnFile>>>>;
+
+/// A file on a CDN data centre.
+struct CdnFile {
+    dc_id: i32,
+    /// The file's own data centre, which keeps the hashes.
+    master_dc: i32,
+    token: Vec<u8>,
+    key: [u8; 32],
+    iv: [u8; 16],
+    /// Each hashed piece by its offset: its length and SHA-256.
+    hashes: Mutex<BTreeMap<i64, (i32, Vec<u8>)>>,
+}
+
+impl CdnFile {
+    fn new(redirect: types::upload::FileCdnRedirect, master_dc: i32) -> Result<Self, Error> {
+        let key = redirect
+            .encryption_key
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Unexpected("a CDN key that isn't 32 bytes"))?;
+        let iv = redirect
+            .encryption_iv
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Unexpected("a CDN IV that isn't 16 bytes"))?;
+        let file = Self {
+            dc_id: redirect.dc_id,
+            master_dc,
+            token: redirect.file_token,
+            key,
+            iv,
+            hashes: Mutex::new(BTreeMap::new()),
+        };
+        file.add_hashes(redirect.file_hashes);
+        Ok(file)
+    }
+
+    fn add_hashes(&self, hashes: Vec<enums::FileHash>) {
+        let mut known = self.hashes.lock().unwrap();
+        for enums::FileHash::FileHash(hash) in hashes {
+            known.insert(hash.offset, (hash.limit, hash.hash));
+        }
+    }
+
+    /// The file is one AES-256-CTR stream: a part at `offset` starts with
+    /// the counter moved on by its number of blocks.
+    fn decrypt(&self, offset: i64, bytes: &mut [u8]) {
+        let mut iv = self.iv;
+        iv[12..].copy_from_slice(&((offset / 16) as u32).to_be_bytes());
+        tg_crypto::aes::Ctr::new(&self.key, &iv).apply(bytes);
     }
 }
 

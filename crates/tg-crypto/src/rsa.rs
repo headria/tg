@@ -53,6 +53,31 @@ impl PublicKey {
         }
     }
 
+    /// A key in PEM, as `help.getCdnConfig` gives the CDN's: PKCS#1
+    /// (`BEGIN RSA PUBLIC KEY`) or SubjectPublicKeyInfo (`BEGIN PUBLIC KEY`).
+    pub fn from_pem(pem: &str) -> Option<Self> {
+        let body: String = pem
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let der = base64(&body)?;
+        let (sequence, _) = der_element(&der, 0x30)?;
+        let (first, rest) = der_any(sequence)?;
+        let pkcs1 = if first.0 == 0x30 {
+            // SubjectPublicKeyInfo: the algorithm, then the PKCS#1 key in a
+            // bit string, after its count of unused bits.
+            let (bits, _) = der_element(rest, 0x03)?;
+            let (key, _) = der_element(bits.strip_prefix(&[0])?, 0x30)?;
+            key
+        } else {
+            sequence
+        };
+        let (n, rest) = der_element(pkcs1, 0x02)?;
+        let (e, _) = der_element(rest, 0x02)?;
+        Some(Self::new(n, e))
+    }
+
     fn from_hex(n: &str) -> Self {
         Self {
             n: BigUint::parse_bytes(n.as_bytes(), 16).expect("the built-in keys are valid hexadecimal"),
@@ -124,6 +149,59 @@ impl PublicKey {
     }
 }
 
+/// A DER element of this tag: its contents, and what follows it.
+fn der_element(der: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let ((found, contents), rest) = der_any(der)?;
+    (found == tag).then_some((contents, rest))
+}
+
+/// A DER element's tag and contents.
+type Element<'a> = (u8, &'a [u8]);
+
+fn der_any(der: &[u8]) -> Option<(Element<'_>, &[u8])> {
+    let (&tag, rest) = der.split_first()?;
+    let (&first, mut rest) = rest.split_first()?;
+    let len = if first < 0x80 {
+        first as usize
+    } else {
+        let count = (first & 0x7f) as usize;
+        if count == 0 || count > 4 || rest.len() < count {
+            return None;
+        }
+        let (bytes, after) = rest.split_at(count);
+        rest = after;
+        bytes.iter().fold(0usize, |len, byte| len << 8 | *byte as usize)
+    };
+    if rest.len() < len {
+        return None;
+    }
+    let (contents, rest) = rest.split_at(len);
+    Some(((tag, contents), rest))
+}
+
+/// Standard base64, with or without padding.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0);
+    for c in text.bytes().filter(|c| *c != b'=') {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = buffer << 6 | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// Telegram's own public keys: the production one, then the test one.
 pub fn telegram_keys() -> &'static [PublicKey] {
     static KEYS: OnceLock<Vec<PublicKey>> = OnceLock::new();
@@ -141,6 +219,40 @@ pub fn find_key(fingerprints: &[i64]) -> Option<(&'static PublicKey, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The production key, as Python's `cryptography` writes it.
+    const PKCS1: &str = "-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g
+5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO
+62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/
++aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9
+t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs
+5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB
+-----END RSA PUBLIC KEY-----
+";
+    const SPKI: &str = "-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6LszBcC1LGzyr992NzE0
+ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9k
+rM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO62cECs5HKhT5DZ98K33vmWiLowc621dQ
+uwKWSQKjWf50XYFw42h21P2KXUGyp2y/+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5
+gpYc397aYp438fsJoHIgJ2lgMv5h7WY9t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRU
+hebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP
+8wIDAQAB
+-----END PUBLIC KEY-----
+";
+
+    #[test]
+    fn pem_keys_are_read() {
+        let pkcs1 = PublicKey::from_pem(PKCS1).unwrap();
+        assert_eq!(pkcs1.fingerprint(), PRODUCTION_FINGERPRINT);
+        assert_eq!(pkcs1, PublicKey::from_hex(PRODUCTION_N));
+        assert_eq!(PublicKey::from_pem(SPKI).unwrap(), pkcs1);
+        assert_eq!(
+            PublicKey::from_pem("-----BEGIN RSA PUBLIC KEY-----\nnot*base64\n"),
+            None
+        );
+        assert_eq!(PublicKey::from_pem(&PKCS1.replace("MIIBCgKCAQEA", "MIIBCgKCAQ")), None);
+    }
 
     #[test]
     fn fingerprints_match_the_published_ones() {

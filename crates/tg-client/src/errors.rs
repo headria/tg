@@ -113,6 +113,10 @@ pub enum Error {
     TransportUnavailable(&'static str),
     /// The proxy is misconfigured, can't be reached, or refused.
     Proxy(String),
+    /// The session couldn't be loaded from or saved to its storage.
+    Storage(io::Error),
+    /// A part of a file from a CDN doesn't match its hash.
+    CdnHashMismatch { offset: i64 },
     /// The two-step verification proof could not be computed.
     Srp(tg_crypto::srp::Error),
     /// The server answered with something that this client can't handle.
@@ -154,6 +158,8 @@ impl fmt::Display for Error {
             Self::FileTooLarge { size, max } => write!(f, "a file of {size} bytes is above the limit of {max}"),
             Self::TransportUnavailable(name) => write!(f, "the {name} transport is unavailable"),
             Self::Proxy(why) => write!(f, "proxy: {why}"),
+            Self::Storage(e) => write!(f, "session storage: {e}"),
+            Self::CdnHashMismatch { offset } => write!(f, "the CDN's part at {offset} doesn't match its hash"),
         }
     }
 }

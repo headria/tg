@@ -96,6 +96,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     }
 
+    // The keys that CDN data centres sign their key exchange with. Only a
+    // signed-in account may ask, so expect AUTH_KEY_UNREGISTERED here.
+    match client.invoke(&functions::help::GetCdnConfig {}).await {
+        Ok(enums::CdnConfig::CdnConfig(cdn)) => {
+            let read = cdn
+                .public_keys
+                .iter()
+                .filter(|enums::CdnPublicKey::CdnPublicKey(key)| {
+                    tg_crypto::rsa::PublicKey::from_pem(&key.public_key).is_some()
+                })
+                .count();
+            println!("help.getCdnConfig: {} CDN keys, {read} read", cdn.public_keys.len());
+        }
+        Err(Error::Rpc(error)) => println!("help.getCdnConfig: {error}"),
+        Err(error) => return Err(error.into()),
+    }
+
     if let Some(idle) = idle {
         println!("idle for {idle:?}");
         tokio::time::sleep(idle).await;

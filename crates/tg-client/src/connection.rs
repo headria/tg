@@ -126,6 +126,12 @@ impl Connector {
     }
 
     pub async fn connect(&self, dc_id: i32) -> Result<Connection, Error> {
+        self.connect_at(dc_id, None).await
+    }
+
+    /// Connects to a data centre at an address of its own, as a CDN's,
+    /// unless the configuration gives one.
+    pub async fn connect_at(&self, dc_id: i32, address: Option<SocketAddr>) -> Result<Connection, Error> {
         if self.kind == TransportKind::Http {
             #[cfg(feature = "http")]
             {
@@ -136,8 +142,8 @@ impl Connector {
             return Err(Error::TransportUnavailable("http"));
         }
         let transport = self.transport(dc_id);
-        let address = match self.addresses.get(&dc_id) {
-            Some(address) => *address,
+        let address = match self.addresses.get(&dc_id).copied().or(address) {
+            Some(address) => address,
             None => dc::tcp_address(dc_id, self.test_mode).ok_or(Error::UnknownDc(dc_id))?,
         };
         let stream = match &self.proxy {

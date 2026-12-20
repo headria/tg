@@ -39,6 +39,7 @@ pub use topics::{Topic, TopicEdit, TopicIter};
 use crate::connection::{Connection, Connector};
 use crate::peers::{CachedPeer, PeerCache, PeerId};
 use crate::sender::{self, RawUpdate, SenderHandle};
+use crate::storage::Storage;
 use crate::updates::{Action, MessageBox, Update, UpdateState};
 use crate::{dc, Error, SessionData};
 
@@ -87,6 +88,13 @@ pub struct Config {
     /// session's saved update state, as when the program was not running.
     /// Without it, updates start from now.
     pub catch_up: bool,
+    /// How often a client from [`Client::connect_with`] saves its session
+    /// to its storage, when something changed. Zero saves only on
+    /// [`Client::save`].
+    pub save_interval: Duration,
+    /// Whether big, popular files may come from Telegram's CDN data centres
+    /// when the server offers. Not over HTTPS, which the CDNs don't serve.
+    pub cdn_downloads: bool,
 }
 
 impl Config {
@@ -110,6 +118,8 @@ impl Config {
             ping_interval: Duration::from_secs(60),
             dc_addresses: HashMap::new(),
             catch_up: false,
+            save_interval: Duration::from_secs(10),
+            cdn_downloads: true,
         }
     }
 
@@ -202,6 +212,19 @@ struct Inner {
     /// What is known about users, groups and channels. Held only briefly,
     /// never across an `await`.
     peers: std::sync::Mutex<PeerCache>,
+    /// Where the session is kept, for a client from `connect_with`.
+    storage: std::sync::OnceLock<Arc<dyn Storage>>,
+    /// The session as last saved, to save only when it changed.
+    saved: Mutex<Option<SessionData>>,
+    /// The CDN data centres' keys and addresses, once asked for.
+    cdn: Mutex<Cdn>,
+}
+
+/// What it takes to connect to a CDN data centre.
+#[derive(Default)]
+struct Cdn {
+    keys: Option<Vec<tg_crypto::rsa::PublicKey>>,
+    addresses: Option<HashMap<i32, SocketAddr>>,
 }
 
 /// What [`Client::next_update`] works with.
@@ -265,10 +288,74 @@ impl Client {
                     started: false,
                 }),
                 restart_updates: AtomicBool::new(false),
+                storage: std::sync::OnceLock::new(),
+                saved: Mutex::new(None),
+                cdn: Mutex::new(Cdn::default()),
             }),
         };
         client.sender().await?;
         Ok(client)
+    }
+
+    /// [`connect`](Self::connect)s with the session from `storage`, and
+    /// keeps it there: every [`Config::save_interval`] when something
+    /// changed, and on [`save`](Self::save). See [`storage`](crate::storage).
+    pub async fn connect_with(config: Config, storage: Arc<dyn Storage>) -> Result<Self, Error> {
+        let loading = storage.clone();
+        let session = tokio::task::spawn_blocking(move || loading.load())
+            .await
+            .map_err(|_| Error::Unexpected("loading the session panicked"))?
+            .map_err(Error::Storage)?;
+        let interval = config.save_interval;
+        let client = Self::connect(config, session.clone()).await?;
+        *client.inner.saved.lock().await = Some(session);
+        let _ = client.inner.storage.set(storage);
+        // A new key may have been made: keep it before anything else.
+        client.save_if_changed().await?;
+        if !interval.is_zero() {
+            let weak = Arc::downgrade(&client.inner);
+            tokio::spawn(async move {
+                loop {
+                    sleep(interval).await;
+                    let Some(inner) = weak.upgrade() else { break };
+                    let client = Client { inner };
+                    if let Err(error) = client.save_if_changed().await {
+                        eprintln!("tg-client: {error}");
+                    }
+                }
+            });
+        }
+        Ok(client)
+    }
+
+    /// Saves the session to the storage that [`connect_with`](Self::connect_with)
+    /// was given. Does nothing for a client from [`connect`](Self::connect).
+    pub async fn save(&self) -> Result<(), Error> {
+        self.save_session(true).await
+    }
+
+    async fn save_if_changed(&self) -> Result<(), Error> {
+        self.save_session(false).await
+    }
+
+    async fn save_session(&self, always: bool) -> Result<(), Error> {
+        let Some(storage) = self.inner.storage.get().cloned() else {
+            return Ok(());
+        };
+        // One save at a time, so that an older one never lands last.
+        let mut saved = self.inner.saved.lock().await;
+        let mut session = self.session().await;
+        session.peers.sort_by_key(|peer| peer.id.bot_api_id());
+        if !always && saved.as_ref() == Some(&session) {
+            return Ok(());
+        }
+        let copy = session.clone();
+        tokio::task::spawn_blocking(move || storage.save(&copy))
+            .await
+            .map_err(|_| Error::Unexpected("saving the session panicked"))?
+            .map_err(Error::Storage)?;
+        *saved = Some(session);
+        Ok(())
     }
 
     /// Runs a request and returns its result.
@@ -678,17 +765,136 @@ impl Client {
         Ok(())
     }
 
+    /// Whether downloads may ask for files from a CDN.
+    pub(crate) fn cdn_supported(&self) -> bool {
+        self.inner.config.cdn_downloads && self.inner.config.transport != TransportKind::Http
+    }
+
+    /// Runs a request on a CDN data centre. Its connection has a key of its
+    /// own, made with the CDN's public keys, and is never signed in.
+    pub(crate) async fn invoke_in_cdn<R: RemoteCall>(&self, dc_id: i32, request: &R) -> Result<R::Return, Error> {
+        let body = request.to_bytes();
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let sender = self.cdn_sender(dc_id).await?;
+            let error = match sender.invoke(body.clone(), true).await {
+                Ok(result) => return Ok(R::Return::from_bytes(&result)?),
+                Err(error) => error,
+            };
+            match &error {
+                Error::Rpc(rpc) if attempt < MAX_ATTEMPTS => {
+                    match rpc
+                        .wait()
+                        .filter(|wait| *wait <= self.inner.config.flood_sleep_threshold)
+                    {
+                        Some(wait) => sleep(wait).await,
+                        None => return Err(error),
+                    }
+                }
+                _ => return Err(error),
+            }
+        }
+    }
+
+    async fn cdn_sender(&self, dc_id: i32) -> Result<SenderHandle, Error> {
+        if let Some(sender) = self
+            .inner
+            .state
+            .lock()
+            .await
+            .others
+            .get(&dc_id)
+            .filter(|s| !s.is_closed())
+        {
+            return Ok(sender.clone());
+        }
+        // Learnt first, since asking takes the connection that `open` holds.
+        let has_key = self.inner.state.lock().await.session.auth_keys.contains_key(&dc_id);
+        let keys = if has_key { None } else { Some(self.cdn_keys().await?) };
+        let address = match self.inner.connector.addresses.get(&dc_id) {
+            Some(address) => *address,
+            None => self.cdn_address(dc_id).await?,
+        };
+        let mut state = self.inner.state.lock().await;
+        if let Some(sender) = state.others.get(&dc_id).filter(|s| !s.is_closed()) {
+            return Ok(sender.clone());
+        }
+        let sender = self
+            .open_with(&mut state, dc_id, Some(address), keys.as_deref())
+            .await?;
+        state.others.insert(dc_id, sender.clone());
+        Ok(sender)
+    }
+
+    async fn cdn_keys(&self) -> Result<Vec<tg_crypto::rsa::PublicKey>, Error> {
+        if let Some(keys) = &self.inner.cdn.lock().await.keys {
+            return Ok(keys.clone());
+        }
+        let enums::CdnConfig::CdnConfig(config) = self.invoke(&functions::help::GetCdnConfig {}).await?;
+        let keys: Vec<_> = config
+            .public_keys
+            .iter()
+            .filter_map(|enums::CdnPublicKey::CdnPublicKey(key)| tg_crypto::rsa::PublicKey::from_pem(&key.public_key))
+            .collect();
+        self.inner.cdn.lock().await.keys = Some(keys.clone());
+        Ok(keys)
+    }
+
+    async fn cdn_address(&self, dc_id: i32) -> Result<SocketAddr, Error> {
+        if let Some(address) = self
+            .inner
+            .cdn
+            .lock()
+            .await
+            .addresses
+            .as_ref()
+            .and_then(|a| a.get(&dc_id))
+        {
+            return Ok(*address);
+        }
+        let enums::Config::Config(config) = self.invoke(&functions::help::GetConfig {}).await?;
+        let mut addresses = HashMap::new();
+        for enums::DcOption::DcOption(option) in &config.dc_options {
+            if !option.cdn || option.ipv6 {
+                continue;
+            }
+            if let (Ok(ip), Ok(port)) = (
+                option.ip_address.parse::<std::net::IpAddr>(),
+                u16::try_from(option.port),
+            ) {
+                addresses.entry(option.id).or_insert(SocketAddr::new(ip, port));
+            }
+        }
+        let address = addresses.get(&dc_id).copied();
+        self.inner.cdn.lock().await.addresses = Some(addresses);
+        address.ok_or(Error::UnknownDc(dc_id))
+    }
+
     /// Connects to a data centre, with the session's key for it or a new one.
     async fn open(&self, state: &mut State, dc_id: i32) -> Result<SenderHandle, Error> {
+        self.open_with(state, dc_id, None, None).await
+    }
+
+    /// [`open`](Self::open), at a given address, and with other public keys
+    /// for the key exchange than Telegram's own.
+    async fn open_with(
+        &self,
+        state: &mut State,
+        dc_id: i32,
+        address: Option<SocketAddr>,
+        keys: Option<&[tg_crypto::rsa::PublicKey]>,
+    ) -> Result<SenderHandle, Error> {
         let inner = &self.inner;
-        let mut conn = inner.connector.connect(dc_id).await?;
+        let mut conn = inner.connector.connect_at(dc_id, address).await?;
         let mtp = match state.session.auth_keys.get(&dc_id) {
             // The salt and the clock's offset are not kept. The server
             // corrects both on the first message, which is then sent again.
             Some(key) => Mtp::new(AuthKey::from_bytes(*key), 0, 0),
             None => {
                 let dc = dc::key_exchange_dc(dc_id, inner.config.test_mode);
-                let finished = create_auth_key(&mut conn, dc, inner.config.connect_timeout).await?;
+                let keys = keys.map(<[_]>::to_vec);
+                let finished = create_auth_key(&mut conn, dc, keys, inner.config.connect_timeout).await?;
                 state.session.auth_keys.insert(dc_id, finished.auth_key.to_bytes());
                 Mtp::new(finished.auth_key, finished.first_salt, finished.time_offset)
             }
@@ -709,6 +915,7 @@ impl Client {
 async fn create_auth_key(
     conn: &mut Connection,
     dc: i32,
+    keys: Option<Vec<tg_crypto::rsa::PublicKey>>,
     step_timeout: Duration,
 ) -> Result<authentication::Finished, Error> {
     async fn exchange(
@@ -740,7 +947,11 @@ async fn create_auth_key(
     let mut msg_ids = MsgIdGenerator::new(0);
     let (request, state) = authentication::step1();
     let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
-    let (request, state) = compute(move || authentication::step2(state, &response, dc)).await?;
+    let (request, state) = compute(move || match keys {
+        Some(keys) => authentication::step2_using(state, &response, dc, &keys),
+        None => authentication::step2(state, &response, dc),
+    })
+    .await?;
     let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
     let (request, state) = compute(move || authentication::step3(state, &response)).await?;
     let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;

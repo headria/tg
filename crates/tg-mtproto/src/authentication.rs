@@ -134,6 +134,11 @@ pub fn step1_with(nonce: [u8; 16]) -> (Vec<u8>, Step1) {
 /// Answers the server's challenge. `dc` is the data centre's number, plus
 /// 10000 for a test server, and negated for a media-only one.
 pub fn step2(state: Step1, response: &[u8], dc: i32) -> Result<(Vec<u8>, Step2), Error> {
+    step2_using(state, response, dc, rsa::telegram_keys())
+}
+
+/// [`step2`] with other keys than Telegram's own, as a CDN's are.
+pub fn step2_using(state: Step1, response: &[u8], dc: i32, keys: &[PublicKey]) -> Result<(Vec<u8>, Step2), Error> {
     let mut padding = [0u8; 192];
     random_bytes(&mut padding);
     // The padded block is below the key's modulus for all but a few in a
@@ -144,7 +149,7 @@ pub fn step2(state: Step1, response: &[u8], dc: i32) -> Result<(Vec<u8>, Step2),
             padding,
             temp_key: random_array(),
         };
-        if let Some(out) = step2_with(&state, response, dc, rsa::telegram_keys(), &randomness)? {
+        if let Some(out) = step2_with(&state, response, dc, keys, &randomness)? {
             return Ok(out);
         }
     }
