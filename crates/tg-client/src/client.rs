@@ -17,6 +17,10 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 
 pub use crate::connection::TransportKind;
 pub use ai_tools::{Formatted, Rewrite, Rewritten, Tone, ToneEdit, ToneRef};
+pub use feed::{
+    FeedItem, FeedIter, FeedPosition, FeedSettings, ForYou, HiddenChannel, HiddenChannelIter, InterestCategory,
+};
+pub use sponsored::{AdReportResult, SponsoredMessage, SponsoredMessages};
 mod account;
 mod ai_tools;
 mod app_config;
@@ -31,6 +35,7 @@ mod chats;
 mod checklists;
 mod contacts;
 mod direct_messages;
+mod feed;
 mod files;
 mod folder_links;
 mod folders;
@@ -50,6 +55,7 @@ mod payments;
 mod polls;
 mod privacy;
 mod profile;
+mod sponsored;
 mod stats;
 mod stickers;
 mod stories;
