@@ -97,7 +97,7 @@ impl PrivacyRule {
 }
 
 impl Client {
-    async fn input_users(&self, users: &[PeerId]) -> Result<Vec<enums::InputUser>, Error> {
+    pub(super) async fn input_users(&self, users: &[PeerId]) -> Result<Vec<enums::InputUser>, Error> {
         let mut input = Vec::with_capacity(users.len());
         for user in users {
             input.push(self.input_user(*user).await?);

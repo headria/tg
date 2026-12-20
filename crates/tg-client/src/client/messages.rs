@@ -214,6 +214,9 @@ pub struct InputMessage {
     pub send_as: Option<enums::InputPeer>,
     /// A message effect, by id.
     pub effect: Option<i64>,
+    /// Saved to this quick reply shortcut of a business account, by name,
+    /// rather than sent. See [`Client::add_quick_reply_message`].
+    pub quick_reply: Option<String>,
 }
 
 impl From<&str> for InputMessage {
@@ -332,6 +335,19 @@ impl InputMessage {
     pub fn effect(mut self, effect: i64) -> Self {
         self.effect = Some(effect);
         self
+    }
+
+    /// Saves the message to a quick reply shortcut, by name, rather than
+    /// sending it. A new name makes a new shortcut.
+    pub fn quick_reply(mut self, shortcut: impl Into<String>) -> Self {
+        self.quick_reply = Some(shortcut.into());
+        self
+    }
+
+    fn quick_reply_shortcut(&self) -> Option<enums::InputQuickReplyShortcut> {
+        self.quick_reply
+            .clone()
+            .map(|shortcut| types::InputQuickReplyShortcut { shortcut }.into())
     }
 
     /// Any media, as the API names it.
@@ -590,6 +606,9 @@ pub(super) fn sent_messages(updates: &[enums::Update], random_ids: &[i64]) -> Ve
             enums::Update::NewScheduledMessage(update) => {
                 messages.insert(Message::from(update.message.clone()).id(), &update.message);
             }
+            enums::Update::QuickReplyMessage(update) => {
+                messages.insert(Message::from(update.message.clone()).id(), &update.message);
+            }
             _ => {}
         }
     }
@@ -665,7 +684,7 @@ impl Client {
                     schedule_date: message.schedule_date,
                     schedule_repeat_period: None,
                     send_as: message.send_as.clone(),
-                    quick_reply_shortcut: None,
+                    quick_reply_shortcut: message.quick_reply_shortcut(),
                     effect: message.effect,
                     allow_paid_stars: None,
                     suggested_post: None,
@@ -692,7 +711,7 @@ impl Client {
                     schedule_date: message.schedule_date,
                     schedule_repeat_period: None,
                     send_as: message.send_as.clone(),
-                    quick_reply_shortcut: None,
+                    quick_reply_shortcut: message.quick_reply_shortcut(),
                     effect: message.effect,
                     allow_paid_stars: None,
                     suggested_post: None,
@@ -883,7 +902,7 @@ impl Client {
                 multi_media,
                 schedule_date: first.schedule_date,
                 send_as: first.send_as.clone(),
-                quick_reply_shortcut: None,
+                quick_reply_shortcut: first.quick_reply_shortcut(),
                 effect: first.effect,
                 allow_paid_stars: None,
             })
@@ -902,11 +921,22 @@ impl Client {
         message_id: i32,
         message: impl Into<InputMessage>,
     ) -> Result<Message, Error> {
-        let message = message.into();
+        let peer = self.input_peer(chat).await?;
+        self.edit_message_in(peer, None, message_id, message.into()).await
+    }
+
+    /// Edits a message in a chat, or in a quick reply shortcut, by id.
+    pub(super) async fn edit_message_in(
+        &self,
+        peer: enums::InputPeer,
+        shortcut_id: Option<i32>,
+        message_id: i32,
+        message: InputMessage,
+    ) -> Result<Message, Error> {
         let request = functions::messages::EditMessage {
             no_webpage: message.no_webpage,
             invert_media: message.invert_media,
-            peer: self.input_peer(chat).await?,
+            peer,
             id: message_id,
             message: Some(message.text.clone()),
             media: message.media.clone(),
@@ -914,7 +944,7 @@ impl Client {
             entities: Some(self.input_entities(&message.entities).await?.unwrap_or_default()),
             schedule_date: message.schedule_date,
             schedule_repeat_period: None,
-            quick_reply_shortcut_id: None,
+            quick_reply_shortcut_id: shortcut_id,
             rich_message: None,
         };
         let updates = self.invoke(&request).await?;
@@ -925,6 +955,7 @@ impl Client {
                     enums::Update::EditMessage(update) => update.message,
                     enums::Update::EditChannelMessage(update) => update.message,
                     enums::Update::NewScheduledMessage(update) => update.message,
+                    enums::Update::QuickReplyMessage(update) => update.message,
                     _ => return None,
                 };
                 Some(Message::from(message)).filter(|message| message.id() == message_id)
