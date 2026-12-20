@@ -7,7 +7,9 @@
 //! Flags: `--prod` for the production servers (the test servers otherwise),
 //! `--tcp` for a TCP connection (HTTPS otherwise, which also works on
 //! networks that let nothing else out), `--idle SECONDS` to stay connected
-//! that long and then ask again, which shows that an idle connection is kept.
+//! that long and then ask again, which shows that an idle connection is kept,
+//! `--obfuscate` to hide a TCP connection behind obfuscation, and `--proxy URL`
+//! to connect through a proxy (`socks5://…`, `http://…`, or an MTProxy link).
 //!
 //! No account is needed, but the server only answers an application that it
 //! knows: without a real `TG_API_ID` from <https://my.telegram.org>, every
@@ -29,6 +31,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(seconds) => Some(Duration::from_secs(seconds.parse()?)),
         None => None,
     };
+    let obfuscate = std::env::args().any(|arg| arg == "--obfuscate");
+    let proxy = match std::env::args().skip_while(|arg| arg != "--proxy").nth(1) {
+        Some(url) => Some(tg_client::proxy::Proxy::from_url(&url)?),
+        None => None,
+    };
     let api_id = match std::env::var("TG_API_ID") {
         Ok(value) => value.parse()?,
         Err(_) => {
@@ -39,6 +46,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut config = Config::new(api_id, std::env::var("TG_API_HASH").unwrap_or_default());
     config.test_mode = !production;
+    config.obfuscate = obfuscate;
+    // An MTProxy only carries TCP.
+    let tcp = tcp || obfuscate || matches!(proxy, Some(tg_client::proxy::Proxy::MtProxy { .. }));
+    config.proxy = proxy;
     config.transport = if tcp {
         TransportKind::Abridged
     } else {

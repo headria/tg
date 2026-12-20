@@ -38,6 +38,8 @@ pub struct Init {
     pub api_id: i32,
     pub device_model: String,
     pub lang_code: String,
+    /// The MTProxy that the client said it came through.
+    pub proxy: Option<(String, i32)>,
 }
 
 /// An API call that reached the fake.
@@ -77,6 +79,11 @@ pub struct State {
     pub answer_pings: bool,
     /// Answer everything with the transport's "no such key" error.
     pub forget_key: bool,
+    /// The MTProxy secret that obfuscated connections are keyed with.
+    pub proxy_secret: Option<[u8; 16]>,
+    /// Each connection's framing, and the data centre that an obfuscated
+    /// one named.
+    pub framings: Vec<(Framing, Option<i16>)>,
     /// How many requests came gzip-packed.
     pub packed: usize,
     pub handler: Handler,
@@ -98,6 +105,8 @@ impl FakeDc {
             pings: 0,
             answer_pings: true,
             forget_key: false,
+            proxy_secret: None,
+            framings: Vec::new(),
             packed: 0,
             handler: Box::new(handler),
         }));
@@ -118,7 +127,9 @@ impl FakeDc {
                 };
                 let connection = Connection {
                     stream,
-                    abridged: false,
+                    framing: Framing::Abridged,
+                    decrypt: None,
+                    encrypt: None,
                     index,
                     key: AuthKey::from_bytes(key(dc_id)),
                     state: shared.clone(),
@@ -145,9 +156,20 @@ impl FakeDc {
     }
 }
 
+/// How a connection frames its packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    Abridged,
+    Intermediate,
+    Padded,
+}
+
 pub struct Connection {
     stream: TcpStream,
-    abridged: bool,
+    framing: Framing,
+    /// The obfuscation's ciphers, for an obfuscated connection.
+    decrypt: Option<tg_crypto::aes::Ctr>,
+    encrypt: Option<tg_crypto::aes::Ctr>,
     index: usize,
     key: AuthKey,
     state: Arc<Mutex<State>>,
@@ -164,18 +186,42 @@ impl Connection {
     }
 
     async fn serve_inner(&mut self) -> std::io::Result<()> {
-        // The client announces its framing first.
-        let first = self.stream.read_u8().await?;
-        self.abridged = first == 0xef;
-        if !self.abridged {
-            let mut rest = [0u8; 3];
-            self.stream.read_exact(&mut rest).await?;
-            assert_eq!(
-                (first, rest),
-                (0xee, [0xee; 3]),
-                "the fake speaks abridged and intermediate"
-            );
+        // The client announces its framing first, or sends the 64 bytes
+        // that key an obfuscated stream and name the framing inside it.
+        let mut start = [0u8; 4];
+        self.stream.read_exact(&mut start[..1]).await?;
+        let mut obfuscated_dc = None;
+        if start[0] == 0xef {
+            self.framing = Framing::Abridged;
+        } else {
+            self.stream.read_exact(&mut start[1..]).await?;
+            match start {
+                [0xee, 0xee, 0xee, 0xee] => self.framing = Framing::Intermediate,
+                [0xdd, 0xdd, 0xdd, 0xdd] => self.framing = Framing::Padded,
+                _ => {
+                    let mut init = [0u8; 64];
+                    init[..4].copy_from_slice(&start);
+                    self.stream.read_exact(&mut init[4..]).await?;
+                    let secret = self.state.lock().unwrap().proxy_secret;
+                    let (client_send, client_receive) = tg_mtproto::transport::keys(&init, secret.as_ref());
+                    let mut decrypt = tg_crypto::aes::Ctr::new(&client_send.0, &client_send.1);
+                    let mut plain = init;
+                    decrypt.apply(&mut plain);
+                    self.framing = match plain[56..60] {
+                        [0xef, 0xef, 0xef, 0xef] => Framing::Abridged,
+                        [0xee, 0xee, 0xee, 0xee] => Framing::Intermediate,
+                        [0xdd, 0xdd, 0xdd, 0xdd] => Framing::Padded,
+                        // Wrong keys: what a proxy does with a client that
+                        // doesn't know its secret.
+                        _ => return Ok(()),
+                    };
+                    obfuscated_dc = Some(i16::from_le_bytes(plain[60..62].try_into().unwrap()));
+                    self.decrypt = Some(decrypt);
+                    self.encrypt = Some(tg_crypto::aes::Ctr::new(&client_receive.0, &client_receive.1));
+                }
+            }
         }
+        self.state.lock().unwrap().framings.push((self.framing, obfuscated_dc));
 
         loop {
             let packet = self.read_frame().await?;
@@ -280,40 +326,207 @@ impl Connection {
         self.write_frame(&packet).await
     }
 
+    async fn read_raw(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
+        self.stream.read_exact(buf).await?;
+        if let Some(decrypt) = &mut self.decrypt {
+            decrypt.apply(buf);
+        }
+        Ok(())
+    }
+
     async fn read_frame(&mut self) -> std::io::Result<Vec<u8>> {
-        let len = if self.abridged {
-            match self.stream.read_u8().await? {
+        let len = if self.framing == Framing::Abridged {
+            let mut first = [0u8; 1];
+            self.read_raw(&mut first).await?;
+            match first[0] {
                 0x7f => {
                     let mut words = [0u8; 4];
-                    self.stream.read_exact(&mut words[..3]).await?;
+                    self.read_raw(&mut words[..3]).await?;
                     u32::from_le_bytes(words) as usize * 4
                 }
                 words => words as usize * 4,
             }
         } else {
-            self.stream.read_u32_le().await? as usize
+            let mut len = [0u8; 4];
+            self.read_raw(&mut len).await?;
+            u32::from_le_bytes(len) as usize
         };
         let mut frame = vec![0u8; len];
-        self.stream.read_exact(&mut frame).await?;
+        self.read_raw(&mut frame).await?;
+        if self.framing == Framing::Padded {
+            // Everything here is encrypted: 24 bytes and whole blocks.
+            frame.truncate(24 + (len - 24) / 16 * 16);
+        }
         Ok(frame)
     }
 
     async fn write_frame(&mut self, payload: &[u8]) -> std::io::Result<()> {
         let mut frame = Vec::with_capacity(payload.len() + 4);
-        if self.abridged {
-            let words = payload.len() / 4;
-            if words < 127 {
-                frame.push(words as u8);
-            } else {
-                frame.push(0x7f);
-                frame.extend_from_slice(&(words as u32).to_le_bytes()[..3]);
+        match self.framing {
+            Framing::Abridged => {
+                let words = payload.len() / 4;
+                if words < 127 {
+                    frame.push(words as u8);
+                } else {
+                    frame.push(0x7f);
+                    frame.extend_from_slice(&(words as u32).to_le_bytes()[..3]);
+                }
+                frame.extend_from_slice(payload);
             }
-        } else {
-            frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            Framing::Intermediate => {
+                frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                frame.extend_from_slice(payload);
+            }
+            Framing::Padded => {
+                // Some padding, which the client has to see past.
+                let padding = 1 + payload.len() % 15;
+                frame.extend_from_slice(&((payload.len() + padding) as u32).to_le_bytes());
+                frame.extend_from_slice(payload);
+                frame.extend(std::iter::repeat(0xa5).take(padding));
+            }
         }
-        frame.extend_from_slice(payload);
+        if let Some(encrypt) = &mut self.encrypt {
+            encrypt.apply(&mut frame);
+        }
         self.stream.write_all(&frame).await
     }
+}
+
+/// A SOCKS5 proxy, or one that takes HTTP `CONNECT`, on a local port: it
+/// connects where it is asked and copies bytes both ways. It wants a login
+/// when given one, and records where it connected to.
+pub struct FakeProxy {
+    pub address: SocketAddr,
+    pub targets: Arc<Mutex<Vec<SocketAddr>>>,
+}
+
+impl FakeProxy {
+    pub async fn socks5(login: Option<(&'static str, &'static str)>) -> Self {
+        Self::start(true, login).await
+    }
+
+    pub async fn http(login: Option<(&'static str, &'static str)>) -> Self {
+        Self::start(false, login).await
+    }
+
+    async fn start(socks: bool, login: Option<(&'static str, &'static str)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let targets: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
+        let log = targets.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let target = if socks {
+                        socks5_handshake(&mut client, login).await
+                    } else {
+                        http_handshake(&mut client, login).await
+                    };
+                    let Some(target) = target else {
+                        return;
+                    };
+                    log.lock().unwrap().push(target);
+                    let mut server = TcpStream::connect(target).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                });
+            }
+        });
+        Self { address, targets }
+    }
+}
+
+async fn socks5_handshake(client: &mut TcpStream, login: Option<(&str, &str)>) -> Option<SocketAddr> {
+    let mut head = [0u8; 2];
+    client.read_exact(&mut head).await.ok()?;
+    assert_eq!(head[0], 5, "SOCKS version 5");
+    let mut methods = vec![0u8; head[1] as usize];
+    client.read_exact(&mut methods).await.ok()?;
+    match login {
+        None => client.write_all(&[5, 0]).await.ok()?,
+        Some((user, password)) => {
+            assert!(methods.contains(&2), "a login is offered");
+            client.write_all(&[5, 2]).await.ok()?;
+            let mut version_and_len = [0u8; 2];
+            client.read_exact(&mut version_and_len).await.ok()?;
+            let mut got_user = vec![0u8; version_and_len[1] as usize];
+            client.read_exact(&mut got_user).await.ok()?;
+            let mut len = [0u8; 1];
+            client.read_exact(&mut len).await.ok()?;
+            let mut got_password = vec![0u8; len[0] as usize];
+            client.read_exact(&mut got_password).await.ok()?;
+            let ok = got_user == user.as_bytes() && got_password == password.as_bytes();
+            client.write_all(&[1, if ok { 0 } else { 1 }]).await.ok()?;
+            if !ok {
+                return None;
+            }
+        }
+    }
+    let mut request = [0u8; 4];
+    client.read_exact(&mut request).await.ok()?;
+    assert_eq!((request[1], request[3]), (1, 1), "CONNECT to an IPv4 address");
+    let mut ip = [0u8; 4];
+    client.read_exact(&mut ip).await.ok()?;
+    let mut port = [0u8; 2];
+    client.read_exact(&mut port).await.ok()?;
+    // Bound to a domain name, which the client has to skip.
+    client
+        .write_all(&[5, 0, 0, 3, 4, b'p', b'r', b'o', b'x', 0, 80])
+        .await
+        .ok()?;
+    Some(SocketAddr::from((ip, u16::from_be_bytes(port))))
+}
+
+async fn http_handshake(client: &mut TcpStream, login: Option<(&str, &str)>) -> Option<SocketAddr> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        client.read_exact(&mut byte).await.ok()?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let target = head.strip_prefix("CONNECT ")?.split_whitespace().next()?.parse().ok()?;
+    if let Some((user, password)) = login {
+        let expected = format!("{user}:{password}");
+        let authorized = head.lines().any(|line| {
+            line.strip_prefix("Proxy-Authorization: Basic ")
+                .is_some_and(|encoded| decode_base64(encoded) == expected.as_bytes())
+        });
+        if !authorized {
+            client
+                .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                .await
+                .ok()?;
+            return None;
+        }
+    }
+    client
+        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        .await
+        .ok()?;
+    Some(target)
+}
+
+fn decode_base64(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let (mut n, mut bits) = (0u32, 0);
+    for byte in text.trim().trim_end_matches('=').bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        n = n << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((n >> bits) as u8);
+        }
+    }
+    out
 }
 
 pub fn split_container(msg_id: i64, body: &[u8]) -> Vec<(i64, Vec<u8>)> {
@@ -340,7 +553,8 @@ pub fn unwrap_init(body: &[u8]) -> (Option<Init>, Vec<u8>) {
     }
     let layer = i32::deserialize(&mut cursor).unwrap();
     assert_eq!(u32::deserialize(&mut cursor).unwrap(), INIT_CONNECTION);
-    assert_eq!(i32::deserialize(&mut cursor).unwrap(), 0, "no optional fields");
+    let flags = i32::deserialize(&mut cursor).unwrap();
+    assert_eq!(flags & !1, 0, "no optional fields but the proxy");
     let api_id = i32::deserialize(&mut cursor).unwrap();
     let device_model = String::deserialize(&mut cursor).unwrap();
     let _system_version = String::deserialize(&mut cursor).unwrap();
@@ -348,11 +562,17 @@ pub fn unwrap_init(body: &[u8]) -> (Option<Init>, Vec<u8>) {
     let _system_lang_code = String::deserialize(&mut cursor).unwrap();
     let _lang_pack = String::deserialize(&mut cursor).unwrap();
     let lang_code = String::deserialize(&mut cursor).unwrap();
+    let proxy = (flags & 1 != 0).then(|| {
+        let enums::InputClientProxy::InputClientProxy(proxy) =
+            enums::InputClientProxy::deserialize(&mut cursor).unwrap();
+        (proxy.address, proxy.port)
+    });
     let init = Init {
         layer,
         api_id,
         device_model,
         lang_code,
+        proxy,
     };
     (Some(init), cursor.read_to_end().to_vec())
 }

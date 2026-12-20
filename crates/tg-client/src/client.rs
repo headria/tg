@@ -68,6 +68,11 @@ pub struct Config {
     /// connected before goes back to where it was.
     pub dc_id: i32,
     pub transport: TransportKind,
+    /// Hides the TCP framing behind obfuscation, for networks that block
+    /// Telegram by how its connections start. Not with the full framing.
+    pub obfuscate: bool,
+    /// A proxy to connect through. See [`proxy`](crate::proxy).
+    pub proxy: Option<crate::proxy::Proxy>,
     /// A request that the server asks to make again after a wait no longer
     /// than this is made again after the wait. Longer waits are returned as errors.
     pub flood_sleep_threshold: Duration,
@@ -98,6 +103,8 @@ impl Config {
             test_mode: false,
             dc_id: dc::DEFAULT_DC,
             transport: TransportKind::default(),
+            obfuscate: false,
+            proxy: None,
             flood_sleep_threshold: Duration::from_secs(10),
             connect_timeout: Duration::from_secs(15),
             ping_interval: Duration::from_secs(60),
@@ -125,7 +132,20 @@ impl Config {
                 system_lang_code: self.system_lang_code.clone(),
                 lang_pack: self.lang_pack.clone(),
                 lang_code: self.lang_code.clone(),
-                proxy: None,
+                // Telegram wants to know which MTProxy a client came through.
+                proxy: match &self.proxy {
+                    Some(proxy @ crate::proxy::Proxy::MtProxy { .. }) => {
+                        let (address, port) = proxy.address().rsplit_once(':').unwrap_or((proxy.address(), "443"));
+                        Some(
+                            tg_tl::types::InputClientProxy {
+                                address: address.trim_start_matches('[').trim_end_matches(']').to_owned(),
+                                port: port.parse().unwrap_or(443),
+                            }
+                            .into(),
+                        )
+                    }
+                    _ => None,
+                },
                 params: None,
                 query: NoQuery,
             },
@@ -149,6 +169,8 @@ impl fmt::Debug for Config {
             .field("test_mode", &self.test_mode)
             .field("dc_id", &self.dc_id)
             .field("transport", &self.transport)
+            .field("obfuscate", &self.obfuscate)
+            .field("proxy", &self.proxy)
             .field("flood_sleep_threshold", &self.flood_sleep_threshold)
             .field("connect_timeout", &self.connect_timeout)
             .field("ping_interval", &self.ping_interval)
@@ -211,6 +233,8 @@ impl Client {
         }
         let connector = Connector::new(
             config.transport,
+            config.obfuscate,
+            config.proxy.clone(),
             config.test_mode,
             config.connect_timeout,
             config.dc_addresses.clone(),

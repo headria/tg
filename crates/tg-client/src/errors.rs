@@ -109,8 +109,10 @@ pub enum Error {
     Http(String),
     /// There is no known address for this data centre.
     UnknownDc(i32),
-    /// The transport is not compiled in.
+    /// The transport is not compiled in, or can't be used as configured.
     TransportUnavailable(&'static str),
+    /// The proxy is misconfigured, can't be reached, or refused.
+    Proxy(String),
     /// The two-step verification proof could not be computed.
     Srp(tg_crypto::srp::Error),
     /// The server answered with something that this client can't handle.
@@ -150,7 +152,8 @@ impl fmt::Display for Error {
             Self::PeerNotCached(id) => write!(f, "peer {id} is not in the peer cache"),
             Self::WrongPeer { peer, need } => write!(f, "peer {peer} is not {need}"),
             Self::FileTooLarge { size, max } => write!(f, "a file of {size} bytes is above the limit of {max}"),
-            Self::TransportUnavailable(name) => write!(f, "the {name} transport is not compiled in"),
+            Self::TransportUnavailable(name) => write!(f, "the {name} transport is unavailable"),
+            Self::Proxy(why) => write!(f, "proxy: {why}"),
         }
     }
 }

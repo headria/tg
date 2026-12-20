@@ -16,7 +16,7 @@ tg-tl.workspace = true
 tg-crypto.workspace = true
 tg-mtproto.workspace = true
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "fs"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "socks"], optional = true }
 
 [dev-dependencies]
 flate2 = "1"

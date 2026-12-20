@@ -33,6 +33,7 @@ mod errors;
 pub mod file_id;
 pub mod keyboard;
 pub mod peers;
+pub mod proxy;
 mod sender;
 mod session;
 pub mod text;

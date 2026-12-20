@@ -13,7 +13,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use tg_mtproto::transport::{Abridged, Full, Intermediate, Transport};
+use tg_mtproto::transport::{
+    Abridged, Full, Intermediate, Obfuscated, ObfuscatedFraming, PaddedIntermediate, Transport,
+};
+
+use crate::proxy::Proxy;
 
 use crate::{dc, Error};
 
@@ -25,6 +29,9 @@ pub enum TransportKind {
     Abridged,
     /// TCP with a four-byte length before each packet.
     Intermediate,
+    /// The intermediate framing with random padding after each packet, so
+    /// that sizes say less.
+    PaddedIntermediate,
     /// TCP with a length, a sequence number and a checksum around each packet.
     Full,
     /// HTTPS, for networks that let nothing else out. Slower than TCP, and
@@ -36,6 +43,9 @@ pub enum TransportKind {
 #[derive(Clone)]
 pub(crate) struct Connector {
     pub kind: TransportKind,
+    /// Whether TCP framings are hidden behind obfuscation.
+    pub obfuscate: bool,
+    pub proxy: Option<Proxy>,
     pub test_mode: bool,
     pub connect_timeout: Duration,
     /// Addresses to use in place of the built-in ones.
@@ -47,6 +57,8 @@ pub(crate) struct Connector {
 impl Connector {
     pub fn new(
         kind: TransportKind,
+        obfuscate: bool,
+        proxy: Option<Proxy>,
         test_mode: bool,
         connect_timeout: Duration,
         addresses: HashMap<i32, SocketAddr>,
@@ -55,41 +67,87 @@ impl Connector {
         if kind == TransportKind::Http {
             return Err(Error::TransportUnavailable("http"));
         }
+        let mtproxy = matches!(proxy, Some(Proxy::MtProxy { .. }));
+        if kind == TransportKind::Full && (obfuscate || mtproxy) {
+            return Err(Error::TransportUnavailable("full framing, obfuscated"));
+        }
+        if kind == TransportKind::Http && (obfuscate || mtproxy) {
+            return Err(Error::TransportUnavailable("http, obfuscated"));
+        }
+        #[cfg(feature = "http")]
+        let http = {
+            let mut builder = reqwest::Client::builder().connect_timeout(connect_timeout);
+            if let Some(proxy) = proxy.as_ref().filter(|_| kind == TransportKind::Http) {
+                let proxy = reqwest::Proxy::all(proxy.url()?).map_err(|error| Error::Proxy(error.to_string()))?;
+                builder = builder.proxy(proxy);
+            }
+            builder.build().map_err(|error| Error::Http(error.to_string()))?
+        };
         Ok(Self {
             kind,
+            obfuscate,
+            proxy,
             test_mode,
             connect_timeout,
             addresses: Arc::new(addresses),
             #[cfg(feature = "http")]
-            http: reqwest::Client::builder()
-                .connect_timeout(connect_timeout)
-                .build()
-                .map_err(|error| Error::Http(error.to_string()))?,
+            http,
         })
     }
 
-    pub async fn connect(&self, dc_id: i32) -> Result<Connection, Error> {
-        let transport: Box<dyn Transport + Send> = match self.kind {
-            TransportKind::Abridged => Box::new(Abridged::new()),
-            TransportKind::Intermediate => Box::new(Intermediate::new()),
-            TransportKind::Full => Box::new(Full::new()),
-            TransportKind::Http => {
-                #[cfg(feature = "http")]
-                {
-                    let url = dc::https_url(dc_id, self.test_mode).ok_or(Error::UnknownDc(dc_id))?;
-                    return Ok(Connection::Http(http::HttpConnection::new(self.http.clone(), url)));
-                }
-                #[cfg(not(feature = "http"))]
-                return Err(Error::TransportUnavailable("http"));
-            }
+    /// The framing, and the obfuscation around it if there is one.
+    fn transport(&self, dc_id: i32) -> Box<dyn Transport + Send> {
+        let framing = match self.kind {
+            TransportKind::Abridged => ObfuscatedFraming::Abridged,
+            TransportKind::Intermediate => ObfuscatedFraming::Intermediate,
+            _ => ObfuscatedFraming::PaddedIntermediate,
         };
+        let seed = || u64::from_le_bytes(tg_crypto::random_array());
+        // The data centre that an MTProxy forwards to, which it reads from
+        // the first bytes; test servers are 10000 on.
+        let dc = (if self.test_mode { dc_id + 10_000 } else { dc_id }) as i16;
+        match &self.proxy {
+            Some(Proxy::MtProxy { secret, padded, .. }) => {
+                let framing = if *padded {
+                    ObfuscatedFraming::PaddedIntermediate
+                } else {
+                    framing
+                };
+                Box::new(Obfuscated::new(framing, dc, Some(secret), tg_crypto::random_array()))
+            }
+            _ if self.obfuscate => Box::new(Obfuscated::new(framing, dc, None, tg_crypto::random_array())),
+            _ => match self.kind {
+                TransportKind::Abridged => Box::new(Abridged::new()),
+                TransportKind::Intermediate => Box::new(Intermediate::new()),
+                TransportKind::PaddedIntermediate => Box::new(PaddedIntermediate::new(seed())),
+                _ => Box::new(Full::new()),
+            },
+        }
+    }
+
+    pub async fn connect(&self, dc_id: i32) -> Result<Connection, Error> {
+        if self.kind == TransportKind::Http {
+            #[cfg(feature = "http")]
+            {
+                let url = dc::https_url(dc_id, self.test_mode).ok_or(Error::UnknownDc(dc_id))?;
+                return Ok(Connection::Http(http::HttpConnection::new(self.http.clone(), url)));
+            }
+            #[cfg(not(feature = "http"))]
+            return Err(Error::TransportUnavailable("http"));
+        }
+        let transport = self.transport(dc_id);
         let address = match self.addresses.get(&dc_id) {
             Some(address) => *address,
             None => dc::tcp_address(dc_id, self.test_mode).ok_or(Error::UnknownDc(dc_id))?,
         };
-        let stream = timeout(self.connect_timeout, TcpStream::connect(address))
-            .await
-            .map_err(|_| timed_out("connecting"))??;
+        let stream = match &self.proxy {
+            Some(proxy) => timeout(self.connect_timeout, proxy.connect(address))
+                .await
+                .map_err(|_| timed_out("connecting through the proxy"))??,
+            None => timeout(self.connect_timeout, TcpStream::connect(address))
+                .await
+                .map_err(|_| timed_out("connecting"))??,
+        };
         stream.set_nodelay(true)?;
         Ok(Connection::Tcp(TcpConnection {
             stream,
@@ -191,9 +249,11 @@ impl TcpConnection {
                 return Ok(packet);
             }
             // A read that is dropped before it completes has read nothing.
+            let start = self.incoming.len();
             if self.stream.read_buf(&mut self.incoming).await? == 0 {
                 return Err(Error::Io(std::io::ErrorKind::UnexpectedEof.into()));
             }
+            self.transport.receive(&mut self.incoming[start..]);
         }
     }
 }
