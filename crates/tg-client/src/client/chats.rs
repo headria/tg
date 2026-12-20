@@ -227,7 +227,7 @@ pub struct Member {
 }
 
 impl Member {
-    fn of_channel(participant: &enums::ChannelParticipant) -> Self {
+    pub(crate) fn of_channel(participant: &enums::ChannelParticipant) -> Self {
         use enums::ChannelParticipant as P;
         let member = |user_id: i64, status| Self {
             peer: PeerId::User(user_id),
@@ -284,7 +284,7 @@ impl Member {
         }
     }
 
-    fn of_group(participant: &enums::ChatParticipant) -> Self {
+    pub(crate) fn of_group(participant: &enums::ChatParticipant) -> Self {
         let (user_id, status, date, rank) = match participant {
             enums::ChatParticipant::ChatParticipant(p) => (p.user_id, MemberStatus::Member, Some(p.date), &p.rank),
             enums::ChatParticipant::Creator(p) => (p.user_id, MemberStatus::Creator, None, &p.rank),

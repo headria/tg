@@ -39,6 +39,10 @@ use std::time::Duration;
 
 use tg_tl::{enums, types};
 
+pub use crate::events::{
+    BotStopped, BusinessConnection, BusinessMessage, ChatBoost, ChatMemberUpdate, DeletedBusinessMessages,
+    MessageReaction, MessageReactionCount, PaidMediaPurchase, PollAnswer, PollUpdate, UserStatusUpdate,
+};
 use crate::filters::Filter;
 use crate::peers::PeerId;
 use crate::{
@@ -244,7 +248,7 @@ impl ShippingQuery {
 }
 
 /// An update, as handlers see it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     NewMessage(Message),
     EditedMessage(Message),
@@ -258,6 +262,19 @@ pub enum Event {
     /// A story posted or edited.
     Story(Story),
     DeletedStory(DeletedStory),
+    ChatMember(ChatMemberUpdate),
+    BotStopped(BotStopped),
+    UserStatus(UserStatusUpdate),
+    MessageReaction(MessageReaction),
+    MessageReactionCount(MessageReactionCount),
+    Poll(PollUpdate),
+    PollAnswer(PollAnswer),
+    BusinessConnection(BusinessConnection),
+    BusinessMessage(BusinessMessage),
+    EditedBusinessMessage(BusinessMessage),
+    DeletedBusinessMessages(DeletedBusinessMessages),
+    ChatBoost(ChatBoost),
+    PaidMediaPurchase(PaidMediaPurchase),
     /// Anything else: see [`Dispatcher::on_raw`].
     Other,
 }
@@ -343,7 +360,7 @@ impl Event {
                     (None, _) => Self::Other,
                 }
             }
-            _ => Self::Other,
+            update => crate::events::event_of(update).unwrap_or(Self::Other),
         }
     }
 }
@@ -383,6 +400,40 @@ impl Default for Dispatcher {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A handler for one kind of event, chosen by a filter.
+macro_rules! filtered_handler {
+    ($(#[$doc:meta])* $name:ident, $variant:ident, $item:ty) => {
+        $(#[$doc])*
+        pub fn $name<H, F>(self, filter: Filter<$item>, handler: H) -> Self
+        where
+            H: Fn(Context, $item) -> F + Send + Sync + 'static,
+            F: Future<Output = HandlerResult> + Send + 'static,
+        {
+            self.add(Arc::new(move |ctx, _, event| match event {
+                Event::$variant(item) if filter.check(item, ctx) => Some(Box::pin(handler(ctx.clone(), item.clone()))),
+                _ => None,
+            }))
+        }
+    };
+}
+
+/// A handler for every event of one kind.
+macro_rules! handler {
+    ($(#[$doc:meta])* $name:ident, $variant:ident, $item:ty) => {
+        $(#[$doc])*
+        pub fn $name<H, F>(self, handler: H) -> Self
+        where
+            H: Fn(Context, $item) -> F + Send + Sync + 'static,
+            F: Future<Output = HandlerResult> + Send + 'static,
+        {
+            self.add(Arc::new(move |ctx, _, event| match event {
+                Event::$variant(item) => Some(Box::pin(handler(ctx.clone(), item.clone()))),
+                _ => None,
+            }))
+        }
+    };
 }
 
 impl Dispatcher {
@@ -566,6 +617,99 @@ impl Dispatcher {
             _ => None,
         }))
     }
+
+    filtered_handler!(
+        /// Members joining, leaving, promoted, restricted or banned in chats
+        /// that the bot is an admin of, and changes to the bot's own membership.
+        on_chat_member_updated,
+        ChatMember,
+        ChatMemberUpdate
+    );
+
+    handler!(
+        /// Users blocking the bot, or unblocking it.
+        on_bot_stopped,
+        BotStopped,
+        BotStopped
+    );
+
+    filtered_handler!(
+        /// Users coming online and going offline.
+        on_user_status,
+        UserStatus,
+        UserStatusUpdate
+    );
+
+    filtered_handler!(
+        /// Someone's reactions to a message changing, for bots that are
+        /// admins of the chat.
+        on_message_reaction,
+        MessageReaction,
+        MessageReaction
+    );
+
+    filtered_handler!(
+        /// The counts of a message's reactions changing.
+        on_message_reaction_count,
+        MessageReactionCount,
+        MessageReactionCount
+    );
+
+    handler!(
+        /// Polls' results changing, and bots' polls closing.
+        on_poll,
+        Poll,
+        PollUpdate
+    );
+
+    handler!(
+        /// Votes in the bot's polls that aren't anonymous.
+        on_poll_answer,
+        PollAnswer,
+        PollAnswer
+    );
+
+    handler!(
+        /// Business accounts connecting the bot, or disconnecting it.
+        on_business_connection,
+        BusinessConnection,
+        BusinessConnection
+    );
+
+    filtered_handler!(
+        /// New messages in chats of business accounts that the bot manages.
+        on_business_message,
+        BusinessMessage,
+        BusinessMessage
+    );
+
+    filtered_handler!(
+        /// Edited messages in chats of business accounts that the bot manages.
+        on_edited_business_message,
+        EditedBusinessMessage,
+        BusinessMessage
+    );
+
+    handler!(
+        /// Deleted messages in chats of business accounts that the bot manages.
+        on_deleted_business_messages,
+        DeletedBusinessMessages,
+        DeletedBusinessMessages
+    );
+
+    handler!(
+        /// Boosts given to channels that the bot is an admin of.
+        on_chat_boost,
+        ChatBoost,
+        ChatBoost
+    );
+
+    handler!(
+        /// Users paying for media that the bot sent.
+        on_purchased_paid_media,
+        PaidMediaPurchase,
+        PaidMediaPurchase
+    );
 
     /// Every update, as Telegram sent it.
     pub fn on_raw<H, F>(self, handler: H) -> Self

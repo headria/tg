@@ -241,19 +241,19 @@ pub struct ReactionCount {
 }
 
 impl ReactionCount {
+    /// `None` for a kind of reaction that this library doesn't know.
+    pub fn from_raw(count: &enums::ReactionCount) -> Option<Self> {
+        let enums::ReactionCount::ReactionCount(count) = count;
+        Some(Self {
+            reaction: Reaction::from_raw(&count.reaction)?,
+            count: count.count,
+            chosen_order: count.chosen_order,
+        })
+    }
+
     pub fn list(reactions: &enums::MessageReactions) -> Vec<Self> {
         let enums::MessageReactions::MessageReactions(reactions) = reactions;
-        reactions
-            .results
-            .iter()
-            .filter_map(|enums::ReactionCount::ReactionCount(count)| {
-                Some(Self {
-                    reaction: Reaction::from_raw(&count.reaction)?,
-                    count: count.count,
-                    chosen_order: count.chosen_order,
-                })
-            })
-            .collect()
+        reactions.results.iter().filter_map(Self::from_raw).collect()
     }
 }
 

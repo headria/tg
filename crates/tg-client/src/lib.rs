@@ -32,6 +32,7 @@ pub mod connection;
 pub mod dc;
 pub mod dispatcher;
 mod errors;
+mod events;
 pub mod file_id;
 pub mod filters;
 pub mod keyboard;
