@@ -144,6 +144,12 @@ impl Message {
         FileLocation::message(&self.raw)
     }
 
+    /// The Bot API's `file_id` of the photo (in its largest size) or file
+    /// that the message carries.
+    pub fn file_id(&self) -> Option<crate::file_id::FileId> {
+        crate::file_id::FileId::media(self.media()?)
+    }
+
     /// The album that the message is part of: messages sent together share it.
     pub fn grouped_id(&self) -> Option<i64> {
         match &self.raw {
@@ -357,6 +363,22 @@ impl InputMessage {
             video_timestamp: None,
             ttl_seconds: None,
         })
+    }
+
+    /// A photo or file that Telegram already has, by its Bot API `file_id`.
+    ///
+    /// ```
+    /// use tg_client::InputMessage;
+    ///
+    /// let message = InputMessage::text("again")
+    ///     .file_id("BQACAgIAAxkDAAJih2shNggKMoLA-zYXpPC3a3V0OhMeAALHqAAC8w8ISapbcYxe68wVPQQ")?;
+    /// # Ok::<(), tg_client::file_id::FileIdError>(())
+    /// ```
+    pub fn file_id(self, file_id: &str) -> Result<Self, crate::file_id::FileIdError> {
+        let media = crate::file_id::FileId::parse(file_id)?.to_input_media().ok_or(
+            crate::file_id::FileIdError::Unsupported("a file that can't be sent by id"),
+        )?;
+        Ok(self.media(media))
     }
 
     /// A photo on the web, which Telegram fetches and stores.

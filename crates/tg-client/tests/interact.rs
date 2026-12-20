@@ -847,3 +847,62 @@ async fn an_inline_message_is_edited_where_it_lives() {
     assert_eq!(edit.entities.as_ref().map(Vec::len), Some(1));
     assert!(requests::<functions::messages::EditInlineBotMessage>(&home).is_empty());
 }
+
+#[tokio::test]
+async fn files_are_sent_again_by_bot_api_id() {
+    let dc = dc().await;
+    let client = client(&dc).await;
+    let file_id = "BQACAgIAAxkDAAJih2shNggKMoLA-zYXpPC3a3V0OhMeAALHqAAC8w8ISapbcYxe68wVPQQ";
+    let message = InputMessage::text("again").file_id(file_id).unwrap();
+    client.send_message(PeerId::User(ADA), message).await.unwrap();
+    let [sent] = &requests::<functions::messages::SendMedia>(&dc)[..] else {
+        panic!("one file sent")
+    };
+    let enums::InputMedia::Document(media) = &sent.media else {
+        panic!("not a document")
+    };
+    let enums::InputDocument::InputDocument(document) = &media.id else {
+        panic!("no document")
+    };
+    assert_eq!(document.id, 0x4908_0ff3_0000_a8c7);
+    assert_eq!(document.file_reference.len(), 25);
+    assert_eq!(sent.message, "again");
+
+    // A message's file has the same id as the Bot API gives it.
+    let mut received = fake_message(50, PeerId::User(ADA).to_peer(), 1_700_000_000, "");
+    if let enums::Message::Message(m) = &mut received {
+        m.media = Some(
+            types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: false,
+                round: false,
+                voice: false,
+                document: Some(
+                    types::Document {
+                        id: document.id,
+                        access_hash: document.access_hash,
+                        file_reference: document.file_reference.clone(),
+                        date: 0,
+                        mime_type: "application/pdf".to_owned(),
+                        size: 10,
+                        thumbs: None,
+                        video_thumbs: None,
+                        dc_id: 2,
+                        attributes: Vec::new(),
+                    }
+                    .into(),
+                ),
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }
+            .into(),
+        );
+    }
+    let received = tg_client::Message::from(received);
+    let id = received.file_id().unwrap();
+    assert_eq!(id.to_string(), file_id);
+    assert_eq!(id.unique_id().as_deref(), Some("AgADx6gAAvMPCEk"));
+}

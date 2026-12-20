@@ -23,12 +23,14 @@
 //! that were missed. It downloads and uploads files, and sends, edits,
 //! forwards, deletes, lists and searches messages, lists chats and their
 //! members, runs groups and channels, and keeps contacts and the profile,
-//! with formatting written as HTML or Markdown (see [`text`]).
+//! with formatting written as HTML or Markdown (see [`text`]). It reads and
+//! writes the Bot API's file ids (see [`file_id`]).
 
 mod client;
 pub mod connection;
 pub mod dc;
 mod errors;
+pub mod file_id;
 pub mod keyboard;
 pub mod peers;
 mod sender;
@@ -44,6 +46,7 @@ pub use client::{
     TransportKind, UserStatus,
 };
 pub use errors::{Error, RpcError};
+pub use file_id::FileId;
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};
 pub use session::SessionData;
 pub use updates::{Update, UpdateState};

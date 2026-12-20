@@ -54,6 +54,15 @@ fn largest_size(sizes: &[enums::PhotoSize]) -> Option<(String, u64)> {
 }
 
 impl FileLocation {
+    /// A file by its Bot API `file_id`.
+    pub fn file_id(file_id: &str) -> Result<Self, crate::file_id::FileIdError> {
+        crate::file_id::FileId::parse(file_id)?
+            .to_location()
+            .ok_or(crate::file_id::FileIdError::Unsupported(
+                "a file that can't be downloaded by id",
+            ))
+    }
+
     /// A photo, in its largest size, or in the size named by its type
     /// letter (`"s"`, `"m"`, `"x"`, `"y"`, `"w"` and so on).
     pub fn photo(photo: &types::Photo, size: Option<&str>) -> Option<Self> {
