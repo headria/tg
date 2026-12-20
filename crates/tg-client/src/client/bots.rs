@@ -122,7 +122,7 @@ pub struct InlineArticle {
     thumb_url: Option<String>,
     content: Option<(String, &'static str)>,
     cached: Option<Cached>,
-    message: InputMessage,
+    pub(super) message: InputMessage,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -220,7 +220,7 @@ impl InlineArticle {
         self
     }
 
-    fn into_raw(self, entities: Option<Vec<enums::MessageEntity>>) -> enums::InputBotInlineResult {
+    pub(super) fn into_raw(self, entities: Option<Vec<enums::MessageEntity>>) -> enums::InputBotInlineResult {
         let message = self.message;
         let send_message: enums::InputBotInlineMessage = if self.kind == "article" {
             types::InputBotInlineMessageText {
