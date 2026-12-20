@@ -17,6 +17,7 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 
 pub use crate::connection::TransportKind;
 mod account;
+mod app_config;
 mod auth;
 mod boosts;
 mod bots;
@@ -46,7 +47,8 @@ mod stories;
 mod topics;
 
 pub use account::{PasswordSet, QrLogin, Session};
-pub use auth::{LoginToken, PasswordToken, SignInError};
+pub use app_config::Json;
+pub use auth::{LoginToken, PasswordToken, SignInError, SignUpToken, TermsOfService};
 pub use boosts::{BoostIter, BoostStatus, MyBoost};
 pub use bots::{CallbackAnswer, CommandScope, InlineAnswer, InlineArticle, InlineResult, InlineResults};
 pub use business_settings::{

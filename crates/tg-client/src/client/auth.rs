@@ -48,6 +48,63 @@ impl LoginToken {
     pub fn phone(&self) -> &str {
         &self.phone
     }
+
+    fn from_sent(phone: &str, sent: enums::auth::SentCode) -> Result<Self, Error> {
+        match sent {
+            enums::auth::SentCode::SentCode(sent) => Ok(Self {
+                phone: phone.to_owned(),
+                phone_code_hash: sent.phone_code_hash,
+                sent_as: sent.r#type,
+                next_type: sent.next_type,
+                timeout: sent.timeout,
+            }),
+            // Only sent in answer to logout tokens, which this doesn't send.
+            enums::auth::SentCode::Success(_) => Err(Error::Unexpected("a sign-in without a code")),
+            enums::auth::SentCode::PaymentRequired(_) => Err(Error::Unexpected("a sign-up that needs a payment")),
+        }
+    }
+}
+
+/// The terms of service that a user agrees to by signing up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TermsOfService {
+    /// Names this version, to accept it by.
+    pub id: String,
+    pub text: String,
+    pub entities: Vec<enums::MessageEntity>,
+    /// To be shown before going on, rather than in passing.
+    pub popup: bool,
+    /// The age that the user must confirm they are, if any.
+    pub min_age: Option<i32>,
+}
+
+impl TermsOfService {
+    fn from_raw(terms: enums::help::TermsOfService) -> Self {
+        let enums::help::TermsOfService::TermsOfService(terms) = terms;
+        let enums::DataJSON::DataJSON(id) = terms.id;
+        Self {
+            id: id.data,
+            text: terms.text,
+            entities: terms.entities,
+            popup: terms.popup,
+            min_age: terms.min_age_confirm,
+        }
+    }
+}
+
+/// What [`Client::sign_up`] needs, from [`SignInError::SignUpRequired`].
+#[derive(Debug, Clone)]
+pub struct SignUpToken {
+    login: LoginToken,
+    /// The terms the new account agrees to. Show them first.
+    pub terms: Option<TermsOfService>,
+}
+
+impl SignUpToken {
+    /// The phone number that the account is for.
+    pub fn phone(&self) -> &str {
+        &self.login.phone
+    }
 }
 
 /// What [`Client::check_password`] needs: the account's password parameters.
@@ -89,9 +146,9 @@ pub enum SignInError {
     CodeExpired,
     /// The password is wrong. Another try with the same token may work.
     InvalidPassword,
-    /// The phone number has no account. Creating one is not supported here:
-    /// do it in an official app.
-    SignUpRequired,
+    /// The phone number has no account: pass the token to
+    /// [`Client::sign_up`] to make one.
+    SignUpRequired(Box<SignUpToken>),
     /// Anything else.
     Other(Error),
 }
@@ -103,7 +160,7 @@ impl fmt::Display for SignInError {
             Self::InvalidCode => write!(f, "the login code is wrong"),
             Self::CodeExpired => write!(f, "the login code has expired"),
             Self::InvalidPassword => write!(f, "the password is wrong"),
-            Self::SignUpRequired => write!(f, "the phone number has no account"),
+            Self::SignUpRequired(_) => write!(f, "the phone number has no account"),
             Self::Other(e) => write!(f, "{e}"),
         }
     }
@@ -115,6 +172,11 @@ impl From<Error> for SignInError {
     fn from(error: Error) -> Self {
         Self::Other(error)
     }
+}
+
+/// Telegram asks for a sign-up where there is no login code to make one with.
+pub(super) fn no_account() -> SignInError {
+    SignInError::Other(Error::Unexpected("a sign-up without a login code"))
 }
 
 fn rpc_name(error: &Error) -> Option<&str> {
@@ -152,11 +214,8 @@ impl Client {
         }
     }
 
-    /// Asks Telegram to send a login code for a phone number, in the
-    /// international format.
-    pub async fn request_login_code(&self, phone: &str) -> Result<LoginToken, Error> {
-        let config = &self.inner.config;
-        let settings: enums::CodeSettings = types::CodeSettings {
+    fn code_settings() -> enums::CodeSettings {
+        types::CodeSettings {
             allow_flashcall: false,
             current_number: false,
             allow_app_hash: false,
@@ -167,25 +226,118 @@ impl Client {
             token: None,
             app_sandbox: None,
         }
-        .into();
+        .into()
+    }
+
+    /// Asks Telegram to send a login code for a phone number, in the
+    /// international format.
+    pub async fn request_login_code(&self, phone: &str) -> Result<LoginToken, Error> {
+        let config = &self.inner.config;
         let request = functions::auth::SendCode {
             phone_number: phone.to_owned(),
             api_id: config.api_id,
             api_hash: config.api_hash.clone(),
-            settings,
+            settings: Self::code_settings(),
         };
-        match self.invoke(&request).await? {
-            enums::auth::SentCode::SentCode(sent) => Ok(LoginToken {
-                phone: phone.to_owned(),
-                phone_code_hash: sent.phone_code_hash,
-                sent_as: sent.r#type,
-                next_type: sent.next_type,
-                timeout: sent.timeout,
-            }),
-            // Only sent in answer to logout tokens, which this doesn't send.
-            enums::auth::SentCode::Success(_) => Err(Error::Unexpected("a sign-in without a code")),
-            enums::auth::SentCode::PaymentRequired(_) => Err(Error::Unexpected("a sign-up that needs a payment")),
+        LoginToken::from_sent(phone, self.invoke(&request).await?)
+    }
+
+    /// Sends the code again, the way [`LoginToken::next_type`] says, once
+    /// [`LoginToken::timeout`] has passed. Use the new token after.
+    pub async fn resend_login_code(&self, token: &LoginToken) -> Result<LoginToken, Error> {
+        let request = functions::auth::ResendCode {
+            phone_number: token.phone.clone(),
+            phone_code_hash: token.phone_code_hash.clone(),
+            reason: None,
+        };
+        LoginToken::from_sent(&token.phone, self.invoke(&request).await?)
+    }
+
+    /// Makes a code that was sent unusable, as when the user gives up.
+    pub async fn cancel_login_code(&self, token: &LoginToken) -> Result<(), Error> {
+        let request = functions::auth::CancelCode {
+            phone_number: token.phone.clone(),
+            phone_code_hash: token.phone_code_hash.clone(),
+        };
+        self.invoke(&request).await.map(drop)
+    }
+
+    /// Makes an account for a phone number that has none, after
+    /// [`sign_in`](Self::sign_in) said so. Agrees to the token's terms of
+    /// service, if it has any.
+    ///
+    /// ```no_run
+    /// # async fn example(client: tg_client::Client, code: &str) -> Result<(), Box<dyn std::error::Error>> {
+    /// use tg_client::SignInError;
+    ///
+    /// let token = client.request_login_code("+15550100").await?;
+    /// match client.sign_in(&token, code).await {
+    ///     Err(SignInError::SignUpRequired(sign_up)) => {
+    ///         if let Some(terms) = &sign_up.terms {
+    ///             println!("{}", terms.text);
+    ///         }
+    ///         client.sign_up(&sign_up, "Ada", "Lovelace").await?;
+    ///     }
+    ///     other => drop(other?),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn sign_up(&self, token: &SignUpToken, first_name: &str, last_name: &str) -> Result<enums::User, Error> {
+        let request = functions::auth::SignUp {
+            no_joined_notifications: false,
+            phone_number: token.login.phone.clone(),
+            phone_code_hash: token.login.phone_code_hash.clone(),
+            first_name: first_name.to_owned(),
+            last_name: last_name.to_owned(),
+        };
+        let enums::auth::Authorization::Authorization(authorization) = self.invoke(&request).await? else {
+            return Err(Error::Unexpected("a sign-up that needs another sign-up"));
+        };
+        let user = self.signed_in(authorization.user).await;
+        if let Some(terms) = &token.terms {
+            self.accept_terms_of_service(&terms.id).await?;
         }
+        Ok(user)
+    }
+
+    /// Agrees to a version of the terms of service, by its id.
+    pub async fn accept_terms_of_service(&self, id: &str) -> Result<(), Error> {
+        let request = functions::help::AcceptTermsOfService {
+            id: types::DataJSON { data: id.to_owned() }.into(),
+        };
+        self.invoke(&request).await.map(drop)
+    }
+
+    /// New terms of service that the account has yet to agree to, if any.
+    pub async fn terms_of_service_update(&self) -> Result<Option<TermsOfService>, Error> {
+        match self.invoke(&functions::help::GetTermsOfServiceUpdate {}).await? {
+            enums::help::TermsOfServiceUpdate::Empty(_) => Ok(None),
+            enums::help::TermsOfServiceUpdate::TermsOfServiceUpdate(update) => {
+                Ok(Some(TermsOfService::from_raw(update.terms_of_service)))
+            }
+        }
+    }
+
+    /// Sends a code to a new phone number, to move the account to it with
+    /// [`change_phone`](Self::change_phone).
+    pub async fn request_phone_change_code(&self, phone: &str) -> Result<LoginToken, Error> {
+        let request = functions::account::SendChangePhoneCode {
+            phone_number: phone.to_owned(),
+            settings: Self::code_settings(),
+        };
+        LoginToken::from_sent(phone, self.invoke(&request).await?)
+    }
+
+    /// Moves the account to the phone number that the code was sent to.
+    /// Returns the account as it now is.
+    pub async fn change_phone(&self, token: &LoginToken, code: &str) -> Result<enums::User, Error> {
+        let request = functions::account::ChangePhone {
+            phone_number: token.phone.clone(),
+            phone_code_hash: token.phone_code_hash.clone(),
+            phone_code: code.to_owned(),
+        };
+        self.invoke(&request).await
     }
 
     /// Signs in with the code that [`request_login_code`](Self::request_login_code) had sent.
@@ -200,12 +352,20 @@ impl Client {
             Ok(enums::auth::Authorization::Authorization(authorization)) => {
                 Ok(self.signed_in(authorization.user).await)
             }
-            Ok(enums::auth::Authorization::SignUpRequired(_)) => Err(SignInError::SignUpRequired),
+            Ok(enums::auth::Authorization::SignUpRequired(sign_up)) => {
+                Err(SignInError::SignUpRequired(Box::new(SignUpToken {
+                    login: token.clone(),
+                    terms: sign_up.terms_of_service.map(TermsOfService::from_raw),
+                })))
+            }
             Err(error) => Err(match rpc_name(&error) {
                 Some("SESSION_PASSWORD_NEEDED") => SignInError::PasswordRequired(self.password_token().await?),
                 Some("PHONE_CODE_INVALID" | "PHONE_CODE_EMPTY") => SignInError::InvalidCode,
                 Some("PHONE_CODE_EXPIRED") => SignInError::CodeExpired,
-                Some("PHONE_NUMBER_UNOCCUPIED") => SignInError::SignUpRequired,
+                Some("PHONE_NUMBER_UNOCCUPIED") => SignInError::SignUpRequired(Box::new(SignUpToken {
+                    login: token.clone(),
+                    terms: None,
+                })),
                 _ => SignInError::Other(error),
             }),
         }
@@ -228,7 +388,7 @@ impl Client {
                 Ok(enums::auth::Authorization::Authorization(authorization)) => {
                     return Ok(self.signed_in(authorization.user).await)
                 }
-                Ok(enums::auth::Authorization::SignUpRequired(_)) => return Err(SignInError::SignUpRequired),
+                Ok(enums::auth::Authorization::SignUpRequired(_)) => return Err(no_account()),
                 Err(error) => match rpc_name(&error) {
                     Some("PASSWORD_HASH_INVALID") => return Err(SignInError::InvalidPassword),
                     Some("SRP_ID_INVALID") if attempt == 0 => token = self.password_token().await?,

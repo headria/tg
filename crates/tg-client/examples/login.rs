@@ -94,6 +94,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(user) => break user,
                     Err(SignInError::InvalidCode) => println!("that code is wrong"),
                     Err(SignInError::PasswordRequired(password)) => break check_password(&client, password).await?,
+                    Err(SignInError::SignUpRequired(sign_up)) => {
+                        println!("this number has no account yet: making one");
+                        if let Some(terms) = &sign_up.terms {
+                            println!("{}", terms.text);
+                            if prompt("agree to these terms of service? [y/N] ")? != "y" {
+                                return Ok(());
+                            }
+                        }
+                        let first_name = prompt("first name: ")?;
+                        let last_name = prompt("last name (may be empty): ")?;
+                        break client.sign_up(&sign_up, &first_name, &last_name).await?;
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }

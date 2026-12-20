@@ -140,7 +140,7 @@ impl Client {
         };
         match self.invoke(&request).await? {
             enums::auth::Authorization::Authorization(authorization) => Ok(self.signed_in(authorization.user).await),
-            enums::auth::Authorization::SignUpRequired(_) => Err(SignInError::SignUpRequired),
+            enums::auth::Authorization::SignUpRequired(_) => Err(super::auth::no_account()),
         }
     }
 
@@ -352,7 +352,7 @@ impl QrLogin {
             enums::auth::Authorization::Authorization(authorization) => {
                 Ok(Some(self.client.signed_in(authorization.user).await))
             }
-            enums::auth::Authorization::SignUpRequired(_) => Err(SignInError::SignUpRequired),
+            enums::auth::Authorization::SignUpRequired(_) => Err(super::auth::no_account()),
         }
     }
 }
