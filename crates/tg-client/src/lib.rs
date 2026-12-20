@@ -45,16 +45,17 @@ pub mod text;
 mod updates;
 
 pub use client::{
-    AdminLogEvent, AdminLogIter, AdminRights, AnswerVotes, BoostIter, BoostStatus, CallbackAnswer, ChatInfo,
-    ChatStories, Client, CommandScope, Config, Contact, Dialog, DialogIter, Discussion, Download, FileLocation, Folder,
-    FolderLink, FolderLinkInfo, FullChat, Gift, GiftOptions, GiftRef, InlineAnswer, InlineArticle, InlineResult,
-    InlineResults, InputMessage, InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, InvoiceRef, Joiner,
-    JoinerIter, LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, MessageViews,
-    MyBoost, NewContact, NewInvoice, NewPoll, NewSticker, NewStory, OrderInfo, PasswordSet, PasswordToken, Permissions,
-    PollResults, PrivacyKey, PrivacyRule, QrLogin, Reaction, ReactionCount, Revoked, SavedGift, SavedGiftIter, Session,
-    ShippingAddress, ShippingOption, SignInError, StarsAmount, StarsTransaction, Sticker, StickerSet, StickerSetKind,
-    Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy, Topic, TopicEdit, TopicIter, TransactionIter,
-    TransactionPeer, TransportKind, UniqueGift, UserStatus, WebApp, WebAppOptions, STARS,
+    AdminLogEvent, AdminLogIter, AdminRights, AnswerVotes, Birthday, BoostIter, BoostStatus, CallbackAnswer, ChatInfo,
+    ChatStories, Client, CommandScope, Config, Contact, Dialog, DialogIter, Discussion, Download, EmojiStatus,
+    FileLocation, Folder, FolderLink, FolderLinkInfo, FoundStickers, FullChat, Gift, GiftOptions, GiftRef,
+    InlineAnswer, InlineArticle, InlineResult, InlineResults, InputMessage, InviteAdmin, InviteLink, InviteLinkIter,
+    InviteLinkSettings, InvoiceRef, Joiner, JoinerIter, LoginToken, Member, MemberFilter, MemberIter, MemberStatus,
+    Message, MessageIter, MessageViews, MyBoost, NewContact, NewInvoice, NewPoll, NewSticker, NewStory, OrderInfo,
+    PasswordSet, PasswordToken, Permissions, PollResults, PrivacyKey, PrivacyRule, ProfileColor, QrLogin, Reaction,
+    ReactionCount, Revoked, SavedGift, SavedGiftIter, Session, ShippingAddress, ShippingOption, SignInError,
+    StarsAmount, StarsTransaction, Sticker, StickerSet, StickerSetKind, Story, StoryEdit, StoryFeed, StoryIter,
+    StoryPrivacy, Topic, TopicEdit, TopicIter, TransactionIter, TransactionPeer, TransportKind, UniqueGift, UserStatus,
+    WebApp, WebAppOptions, STARS,
 };
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;

@@ -32,6 +32,7 @@ mod messages;
 mod payments;
 mod polls;
 mod privacy;
+mod profile;
 mod stickers;
 mod stories;
 mod topics;
@@ -56,7 +57,8 @@ pub use payments::{
 };
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
 pub use privacy::{PrivacyKey, PrivacyRule};
-pub use stickers::{NewSticker, Sticker, StickerSet, StickerSetKind};
+pub use profile::{Birthday, EmojiStatus, ProfileColor};
+pub use stickers::{FoundStickers, NewSticker, Sticker, StickerSet, StickerSetKind};
 pub use stories::{ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy};
 pub use topics::{Topic, TopicEdit, TopicIter};
 
@@ -625,6 +627,18 @@ impl Client {
         let mut session = self.inner.state.lock().await.session.clone();
         session.peers = self.peers().iter().cloned().collect();
         session
+    }
+
+    /// The session as a session string, which Pyrogram and Kurigram read
+    /// too. See [`SessionData::to_session_string`]: whoever has it can act
+    /// as the account. `None` before the client has signed in.
+    pub async fn export_session_string(&self) -> Option<String> {
+        self.inner
+            .state
+            .lock()
+            .await
+            .session
+            .to_session_string(self.inner.config.api_id)
     }
 
     /// The peer cache. Don't hold it across an `await`.

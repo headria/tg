@@ -134,6 +134,93 @@ async fn fake() -> FakeDc {
             || call.is::<functions::stickers::RenameStickerSet>()
         {
             result(whole("mine_by_bot", vec![sticker(7, "🙂")]))
+        } else if call.is::<functions::messages::GetFavedStickers>() {
+            result(enums::messages::FavedStickers::from(types::messages::FavedStickers {
+                hash: 1,
+                packs: Vec::new(),
+                stickers: vec![sticker(1, "🐱"), enums::Document::Empty(types::DocumentEmpty { id: 3 })],
+            }))
+        } else if call.is::<functions::messages::GetRecentStickers>() {
+            let request = functions::messages::GetRecentStickers::from_bytes(query).unwrap();
+            let stickers = if request.attached {
+                vec![sticker(4, "🎩")]
+            } else {
+                vec![sticker(2, "🐶")]
+            };
+            result(enums::messages::RecentStickers::from(types::messages::RecentStickers {
+                hash: 1,
+                packs: Vec::new(),
+                dates: vec![1; stickers.len()],
+                stickers,
+            }))
+        } else if call.is::<functions::messages::GetStickers>() {
+            let request = functions::messages::GetStickers::from_bytes(query).unwrap();
+            if request.emoticon == "🐶" {
+                result(enums::messages::Stickers::from(types::messages::Stickers {
+                    hash: 1,
+                    stickers: vec![sticker(2, "🐶")],
+                }))
+            } else {
+                result(enums::messages::Stickers::NotModified)
+            }
+        } else if call.is::<functions::messages::SearchStickers>() {
+            let request = functions::messages::SearchStickers::from_bytes(query).unwrap();
+            if request.offset == 0 {
+                result(enums::messages::FoundStickers::from(types::messages::FoundStickers {
+                    next_offset: Some(1),
+                    hash: 1,
+                    stickers: vec![sticker(1, "🐱")],
+                }))
+            } else {
+                result(enums::messages::FoundStickers::from(
+                    types::messages::FoundStickersNotModified { next_offset: None },
+                ))
+            }
+        } else if call.is::<functions::messages::SearchStickerSets>() {
+            let covered = |name| {
+                enums::StickerSetCovered::from(types::StickerSetNoCovered {
+                    set: set(name, false, false),
+                })
+            };
+            result(enums::messages::FoundStickerSets::from(
+                types::messages::FoundStickerSets {
+                    hash: 1,
+                    sets: vec![
+                        covered("Animals"),
+                        types::StickerSetCovered {
+                            set: set("Faces", true, false),
+                            cover: sticker(5, "🙂"),
+                        }
+                        .into(),
+                        types::StickerSetMultiCovered {
+                            set: set("Cats", false, false),
+                            covers: Vec::new(),
+                        }
+                        .into(),
+                        types::StickerSetFullCovered {
+                            set: set("Dogs", false, false),
+                            packs: Vec::new(),
+                            keywords: Vec::new(),
+                            documents: Vec::new(),
+                        }
+                        .into(),
+                    ],
+                },
+            ))
+        } else if call.is::<functions::messages::GetCustomEmojiDocuments>() {
+            let request = functions::messages::GetCustomEmojiDocuments::from_bytes(query).unwrap();
+            result(
+                request
+                    .document_id
+                    .iter()
+                    .map(|id| sticker(*id, "⭐"))
+                    .collect::<Vec<_>>(),
+            )
+        } else if call.is::<functions::messages::FaveSticker>()
+            || call.is::<functions::messages::SaveRecentSticker>()
+            || call.is::<functions::messages::ClearRecentStickers>()
+        {
+            vec![Action::Result(true.to_bytes())]
         } else {
             panic!("an unexpected request");
         }
@@ -270,4 +357,61 @@ async fn sets_are_made_and_changed() {
         short_name(&requests::<functions::stickers::DeleteStickerSet>(&dc)[0].stickerset),
         "mine_by_bot"
     );
+}
+
+#[tokio::test]
+async fn favorite_recent_and_found_stickers() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let ids = |stickers: &[tg_client::Sticker]| stickers.iter().map(|sticker| sticker.id).collect::<Vec<_>>();
+
+    let favorites = client.favorite_stickers().await.unwrap();
+    assert_eq!(ids(&favorites), [1]);
+    client.set_favorite_sticker(&favorites[0], false).await.unwrap();
+    client.set_favorite_sticker(&favorites[0], true).await.unwrap();
+    let faved = requests::<functions::messages::FaveSticker>(&dc);
+    assert_eq!((faved[0].unfave, faved[1].unfave), (true, false));
+    assert_eq!(faved[0].id, favorites[0].input_document());
+
+    let recent = client.recent_stickers(false).await.unwrap();
+    assert_eq!(ids(&recent), [2]);
+    assert_eq!(ids(&client.recent_stickers(true).await.unwrap()), [4]);
+    client.set_recent_sticker(&recent[0], true, false).await.unwrap();
+    client.set_recent_sticker(&recent[0], false, true).await.unwrap();
+    let saved = requests::<functions::messages::SaveRecentSticker>(&dc);
+    assert_eq!(
+        saved
+            .iter()
+            .map(|save| (save.attached, save.unsave))
+            .collect::<Vec<_>>(),
+        [(true, true), (false, false)]
+    );
+    client.clear_recent_stickers(true).await.unwrap();
+    assert!(requests::<functions::messages::ClearRecentStickers>(&dc)[0].attached);
+
+    let dogs = client.stickers_for_emoji("🐶").await.unwrap();
+    assert_eq!((dogs.len(), dogs[0].emoji.as_str()), (1, "🐶"));
+    assert!(client.stickers_for_emoji("🦄").await.unwrap().is_empty());
+
+    let page = client.search_stickers("cat", true, 0, 10).await.unwrap();
+    assert_eq!((ids(&page.stickers), page.next_offset), (vec![1], Some(1)));
+    let page = client.search_stickers("cat", false, 1, 10).await.unwrap();
+    assert_eq!((page.stickers.len(), page.next_offset), (0, None));
+    let searches = requests::<functions::messages::SearchStickers>(&dc);
+    assert_eq!(
+        (searches[0].q.as_str(), searches[0].emojis, searches[0].limit),
+        ("cat", true, 10)
+    );
+    assert_eq!((searches[1].emojis, searches[1].offset), (false, 1));
+
+    let sets = client.search_sticker_sets("an").await.unwrap();
+    assert_eq!(
+        sets.iter().map(|set| set.short_name.as_str()).collect::<Vec<_>>(),
+        ["Animals", "Faces", "Cats", "Dogs"]
+    );
+    assert!(sets[1].installed);
+    assert_eq!(requests::<functions::messages::SearchStickerSets>(&dc)[0].q, "an");
+
+    let emoji = client.custom_emoji(&[8, 9]).await.unwrap();
+    assert_eq!(ids(&emoji), [8, 9]);
 }

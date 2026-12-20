@@ -340,6 +340,144 @@ impl Client {
     }
 }
 
+fn stickers(documents: &[enums::Document]) -> Vec<Sticker> {
+    documents.iter().filter_map(Sticker::from_raw).collect()
+}
+
+/// Stickers found by a search, and where the next page starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoundStickers {
+    pub stickers: Vec<Sticker>,
+    /// The offset of the next page, when there is one.
+    pub next_offset: Option<i32>,
+}
+
+impl Client {
+    /// The stickers this account marked as favorites.
+    pub async fn favorite_stickers(&self) -> Result<Vec<Sticker>, Error> {
+        match self.invoke(&functions::messages::GetFavedStickers { hash: 0 }).await? {
+            enums::messages::FavedStickers::FavedStickers(faved) => Ok(stickers(&faved.stickers)),
+            enums::messages::FavedStickers::NotModified => Ok(Vec::new()),
+        }
+    }
+
+    /// Marks a sticker as a favorite, or with `false`, stops.
+    pub async fn set_favorite_sticker(&self, sticker: &Sticker, favorite: bool) -> Result<(), Error> {
+        let request = functions::messages::FaveSticker {
+            id: sticker.input_document(),
+            unfave: !favorite,
+        };
+        self.invoke(&request).await?;
+        Ok(())
+    }
+
+    /// The stickers this account sent last, or with `attached`, put on
+    /// photos and videos.
+    pub async fn recent_stickers(&self, attached: bool) -> Result<Vec<Sticker>, Error> {
+        match self
+            .invoke(&functions::messages::GetRecentStickers { attached, hash: 0 })
+            .await?
+        {
+            enums::messages::RecentStickers::RecentStickers(recent) => Ok(stickers(&recent.stickers)),
+            enums::messages::RecentStickers::NotModified => Ok(Vec::new()),
+        }
+    }
+
+    /// Puts a sticker first among the recent ones, or with `recent: false`,
+    /// takes it out.
+    pub async fn set_recent_sticker(&self, sticker: &Sticker, attached: bool, recent: bool) -> Result<(), Error> {
+        let request = functions::messages::SaveRecentSticker {
+            attached,
+            id: sticker.input_document(),
+            unsave: !recent,
+        };
+        self.invoke(&request).await?;
+        Ok(())
+    }
+
+    /// Forgets the recent stickers, or with `attached`, those put on media.
+    pub async fn clear_recent_stickers(&self, attached: bool) -> Result<(), Error> {
+        self.invoke(&functions::messages::ClearRecentStickers { attached })
+            .await?;
+        Ok(())
+    }
+
+    /// The stickers, from installed sets and beyond, that stand for an emoji.
+    pub async fn stickers_for_emoji(&self, emoji: &str) -> Result<Vec<Sticker>, Error> {
+        let request = functions::messages::GetStickers {
+            emoticon: emoji.to_owned(),
+            hash: 0,
+        };
+        match self.invoke(&request).await? {
+            enums::messages::Stickers::Stickers(found) => Ok(stickers(&found.stickers)),
+            enums::messages::Stickers::NotModified => Ok(Vec::new()),
+        }
+    }
+
+    /// Searches stickers, or with `emojis`, custom emoji, by words or an
+    /// emoji. Pass the `next_offset` of one page to get the next.
+    pub async fn search_stickers(
+        &self,
+        query: &str,
+        emojis: bool,
+        offset: i32,
+        limit: usize,
+    ) -> Result<FoundStickers, Error> {
+        let request = functions::messages::SearchStickers {
+            emojis,
+            q: query.to_owned(),
+            emoticon: String::new(),
+            lang_code: Vec::new(),
+            offset,
+            limit: limit.min(i32::MAX as usize) as i32,
+            hash: 0,
+        };
+        Ok(match self.invoke(&request).await? {
+            enums::messages::FoundStickers::FoundStickers(found) => FoundStickers {
+                stickers: stickers(&found.stickers),
+                next_offset: found.next_offset,
+            },
+            enums::messages::FoundStickers::NotModified(found) => FoundStickers {
+                stickers: Vec::new(),
+                next_offset: found.next_offset,
+            },
+        })
+    }
+
+    /// Searches sticker sets by name, without their stickers.
+    pub async fn search_sticker_sets(&self, query: &str) -> Result<Vec<StickerSet>, Error> {
+        let request = functions::messages::SearchStickerSets {
+            exclude_featured: false,
+            q: query.to_owned(),
+            hash: 0,
+        };
+        let sets = match self.invoke(&request).await? {
+            enums::messages::FoundStickerSets::FoundStickerSets(found) => found.sets,
+            enums::messages::FoundStickerSets::NotModified => Vec::new(),
+        };
+        Ok(sets
+            .iter()
+            .map(|covered| {
+                StickerSet::from_raw(match covered {
+                    enums::StickerSetCovered::StickerSetCovered(covered) => &covered.set,
+                    enums::StickerSetCovered::StickerSetMultiCovered(covered) => &covered.set,
+                    enums::StickerSetCovered::StickerSetFullCovered(covered) => &covered.set,
+                    enums::StickerSetCovered::StickerSetNoCovered(covered) => &covered.set,
+                })
+            })
+            .collect())
+    }
+
+    /// Custom emoji by their document ids, as message entities and emoji
+    /// statuses name them. Unknown ids are left out.
+    pub async fn custom_emoji(&self, ids: &[i64]) -> Result<Vec<Sticker>, Error> {
+        let request = functions::messages::GetCustomEmojiDocuments {
+            document_id: ids.to_vec(),
+        };
+        Ok(stickers(&self.invoke(&request).await?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -153,6 +153,72 @@ impl SessionData {
     }
 }
 
+/// The parts of a session string after its data centre: the API id, then
+/// a test flag, the key, a 64-bit user id and a bot flag.
+const STRING_SIZE: usize = 1 + 4 + 1 + 256 + 8 + 1;
+/// Older session strings: no API id, and a 32-bit or 64-bit user id.
+const OLD_STRING_SIZE: usize = 1 + 1 + 256 + 4 + 1;
+const OLD_STRING_SIZE_64: usize = 1 + 1 + 256 + 8 + 1;
+
+impl SessionData {
+    /// The session as a session string, the format that Pyrogram and
+    /// Kurigram use: the home data centre, `api_id`, the key there, and the
+    /// account. Peers and the update state are left out. `None` before the
+    /// session has signed in.
+    ///
+    /// Whoever has the string can act as the account.
+    pub fn to_session_string(&self, api_id: i32) -> Option<String> {
+        let dc_id = self.dc_id?;
+        let key = self.auth_keys.get(&dc_id)?;
+        let user_id = self.user_id?;
+        let mut out = Vec::with_capacity(STRING_SIZE);
+        out.push(u8::try_from(dc_id).ok()?);
+        out.extend(api_id.to_be_bytes());
+        out.push(self.test_mode as u8);
+        out.extend(key);
+        out.extend(user_id.to_be_bytes());
+        out.push(self.bot as u8);
+        Some(crate::file_id::base64_encode(&out))
+    }
+
+    /// Reads a session string, as [`to_session_string`](Self::to_session_string)
+    /// or Pyrogram and Kurigram write it, with the API id it names (older
+    /// strings name none).
+    pub fn from_session_string(text: &str) -> Option<(Self, Option<i32>)> {
+        let bytes = crate::file_id::base64_decode(text.trim())?;
+        let flag = |byte: u8| match byte {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let (dc_id, api_id, rest) = match bytes.len() {
+            STRING_SIZE => (
+                bytes[0],
+                Some(i32::from_be_bytes(bytes[1..5].try_into().ok()?)),
+                &bytes[5..],
+            ),
+            OLD_STRING_SIZE | OLD_STRING_SIZE_64 => (bytes[0], None, &bytes[1..]),
+            _ => return None,
+        };
+        let test_mode = flag(rest[0])?;
+        let key: [u8; 256] = rest[1..257].try_into().ok()?;
+        let user = &rest[257..rest.len() - 1];
+        let user_id = match user.len() {
+            4 => i64::from(u32::from_be_bytes(user.try_into().ok()?)),
+            _ => i64::from_be_bytes(user.try_into().ok()?),
+        };
+        let mut session = Self {
+            dc_id: Some(i32::from(dc_id)),
+            test_mode,
+            user_id: Some(user_id),
+            bot: flag(rest[rest.len() - 1])?,
+            ..Self::default()
+        };
+        session.auth_keys.insert(i32::from(dc_id), key);
+        Some((session, api_id))
+    }
+}
+
 impl fmt::Debug for SessionData {
     /// Shows which data centres have a key, and never a key.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -171,6 +237,73 @@ impl fmt::Debug for SessionData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Written by Python's `struct` and `base64`, as Pyrogram lays them out.
+    const STRING: &str = "BAAAMDkAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_wAAAAAAC9soAQ";
+    const OLD_STRING: &str = "AgEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo-QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u_w8fLz9PX29_j5-vv8_f7_stBeAAA";
+    const OLD_STRING_64: &str = "BQAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo-QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u_w8fLz9PX29_j5-vv8_f7_AAAAAWWgvAAB";
+
+    #[test]
+    fn session_strings_are_read_and_written() {
+        let key: [u8; 256] = core::array::from_fn(|i| i as u8);
+        let (session, api_id) = SessionData::from_session_string(STRING).unwrap();
+        assert_eq!(api_id, Some(12345));
+        assert_eq!(
+            (session.dc_id, session.test_mode, session.user_id, session.bot),
+            (Some(4), false, Some(777_000), true)
+        );
+        assert_eq!(session.auth_keys.into_iter().collect::<Vec<_>>(), [(4, key)]);
+        let (session, _) = SessionData::from_session_string(STRING).unwrap();
+        assert_eq!(session.to_session_string(12345).as_deref(), Some(STRING));
+
+        let (old, api_id) = SessionData::from_session_string(OLD_STRING).unwrap();
+        assert_eq!(api_id, None);
+        assert_eq!(
+            (old.dc_id, old.test_mode, old.user_id, old.bot),
+            (Some(2), true, Some(3_000_000_000), false)
+        );
+        assert_eq!(old.auth_keys[&2], key);
+        let (old, api_id) = SessionData::from_session_string(OLD_STRING_64).unwrap();
+        assert_eq!(api_id, None);
+        assert_eq!(
+            (old.dc_id, old.test_mode, old.user_id, old.bot),
+            (Some(5), false, Some(6_000_000_000), true)
+        );
+        assert_eq!(old.auth_keys[&5], key);
+
+        // Padded, or in the standard alphabet, all the same.
+        let padded = format!("{STRING}==").replace('-', "+").replace('_', "/");
+        assert_eq!(SessionData::from_session_string(&padded).unwrap().0, session);
+        assert_eq!(
+            SessionData::from_session_string(&format!(" {STRING}\n")).unwrap().0,
+            session
+        );
+        assert!(SessionData::from_session_string(&STRING[..300]).is_none());
+        assert!(SessionData::from_session_string("not a session!").is_none());
+        // A flag that is neither 0 nor 1.
+        let mut bytes = crate::file_id::base64_decode(STRING).unwrap();
+        bytes[5] = 2;
+        assert!(SessionData::from_session_string(&crate::file_id::base64_encode(&bytes)).is_none());
+
+        // The test flag, and the key of the home data centre among others.
+        let (mut old, _) = SessionData::from_session_string(OLD_STRING).unwrap();
+        old.auth_keys.insert(1, [9; 256]);
+        let (again, api_id) = SessionData::from_session_string(&old.to_session_string(7).unwrap()).unwrap();
+        assert_eq!(api_id, Some(7));
+        assert!(again.test_mode);
+        assert_eq!(again.auth_keys.into_iter().collect::<Vec<_>>(), [(2, key)]);
+
+        // Not signed in yet: no string.
+        let mut partial = session.clone();
+        partial.user_id = None;
+        assert_eq!(partial.to_session_string(1), None);
+        let mut partial = session.clone();
+        partial.auth_keys.clear();
+        assert_eq!(partial.to_session_string(1), None);
+        let mut partial = session;
+        partial.dc_id = None;
+        assert_eq!(partial.to_session_string(1), None);
+    }
 
     fn sample() -> SessionData {
         let mut session = SessionData {
