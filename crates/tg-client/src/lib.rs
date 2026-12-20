@@ -49,10 +49,10 @@ pub use client::{
     InlineResult, InlineResults, InputMessage, InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, InvoiceRef,
     Joiner, JoinerIter, LoginToken, Member, MemberFilter, MemberIter, MemberStatus, Message, MessageIter, NewContact,
     NewInvoice, NewPoll, NewSticker, NewStory, OrderInfo, PasswordSet, PasswordToken, Permissions, PollResults,
-    QrLogin, Reaction, ReactionCount, Revoked, SavedGift, SavedGiftIter, Session, ShippingAddress, ShippingOption,
-    SignInError, StarsAmount, StarsTransaction, Sticker, StickerSet, StickerSetKind, Story, StoryEdit, StoryFeed,
-    StoryIter, StoryPrivacy, Topic, TopicEdit, TopicIter, TransactionIter, TransactionPeer, TransportKind, UniqueGift,
-    UserStatus, STARS,
+    PrivacyKey, PrivacyRule, QrLogin, Reaction, ReactionCount, Revoked, SavedGift, SavedGiftIter, Session,
+    ShippingAddress, ShippingOption, SignInError, StarsAmount, StarsTransaction, Sticker, StickerSet, StickerSetKind,
+    Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy, Topic, TopicEdit, TopicIter, TransactionIter,
+    TransactionPeer, TransportKind, UniqueGift, UserStatus, STARS,
 };
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;

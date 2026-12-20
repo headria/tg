@@ -27,6 +27,7 @@ mod invites;
 mod messages;
 mod payments;
 mod polls;
+mod privacy;
 mod stickers;
 mod stories;
 mod topics;
@@ -47,6 +48,7 @@ pub use payments::{
     ShippingOption, StarsAmount, StarsTransaction, TransactionIter, TransactionPeer, UniqueGift, STARS,
 };
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
+pub use privacy::{PrivacyKey, PrivacyRule};
 pub use stickers::{NewSticker, Sticker, StickerSet, StickerSetKind};
 pub use stories::{ChatStories, NewStory, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy};
 pub use topics::{Topic, TopicEdit, TopicIter};

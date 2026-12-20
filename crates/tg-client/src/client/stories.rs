@@ -8,7 +8,7 @@ use tg_tl::{enums, functions, types};
 use super::messages::{random_id, updates_of};
 use super::{Client, FileLocation};
 use crate::peers::PeerId;
-use crate::{text, Error};
+use crate::{text, Error, PrivacyRule};
 
 /// How many stories one request lists at most.
 const BATCH: usize = 100;
@@ -47,7 +47,7 @@ pub struct Story {
     pub forwards: Option<i32>,
     pub reactions: Option<i32>,
     /// Its privacy rules, which only its author sees.
-    pub privacy: Vec<enums::PrivacyRule>,
+    pub privacy: Vec<PrivacyRule>,
 }
 
 impl Story {
@@ -101,7 +101,7 @@ impl Story {
                     views: views.map(|views| views.views_count),
                     forwards: views.and_then(|views| views.forwards_count),
                     reactions: views.and_then(|views| views.reactions_count),
-                    privacy: story.privacy.clone().unwrap_or_default(),
+                    privacy: story.privacy.iter().flatten().map(PrivacyRule::from_raw).collect(),
                 })
             }
         }
@@ -185,8 +185,8 @@ pub enum StoryPrivacy {
     CloseFriends,
     /// Only these people.
     Selected(Vec<PeerId>),
-    /// The rules as Telegram takes them.
-    Rules(Vec<enums::InputPrivacyRule>),
+    /// These rules, as for the account's other privacy settings.
+    Rules(Vec<PrivacyRule>),
 }
 
 impl StoryPrivacy {
@@ -198,6 +198,23 @@ impl StoryPrivacy {
     /// All the account's contacts.
     pub fn contacts() -> Self {
         Self::Contacts { except: Vec::new() }
+    }
+
+    /// As privacy rules.
+    pub fn rules(&self) -> Vec<PrivacyRule> {
+        let (allow, except) = match self {
+            Self::Rules(rules) => return rules.clone(),
+            Self::CloseFriends => return vec![PrivacyRule::AllowCloseFriends],
+            Self::Selected(users) => return vec![PrivacyRule::AllowUsers(users.clone())],
+            Self::Everyone { except } => (PrivacyRule::AllowAll, except),
+            Self::Contacts { except } => (PrivacyRule::AllowContacts, except),
+        };
+        let mut rules = Vec::with_capacity(2);
+        if !except.is_empty() {
+            rules.push(PrivacyRule::DisallowUsers(except.clone()));
+        }
+        rules.push(allow);
+        rules
     }
 }
 
@@ -374,32 +391,11 @@ fn story_in(updates: &[enums::Update], random_id: Option<i64>, id: Option<i32>) 
 
 impl Client {
     async fn privacy_rules(&self, privacy: &StoryPrivacy) -> Result<Vec<enums::InputPrivacyRule>, Error> {
-        let users = |list: &[PeerId]| {
-            let list = list.to_vec();
-            async move {
-                let mut users = Vec::with_capacity(list.len());
-                for user in list {
-                    users.push(self.input_user(user).await?);
-                }
-                Ok::<_, Error>(users)
-            }
-        };
-        let (allow, except) = match privacy {
-            StoryPrivacy::Rules(rules) => return Ok(rules.clone()),
-            StoryPrivacy::CloseFriends => return Ok(vec![enums::InputPrivacyRule::InputPrivacyValueAllowCloseFriends]),
-            StoryPrivacy::Selected(list) => {
-                let users = users(list).await?;
-                return Ok(vec![types::InputPrivacyValueAllowUsers { users }.into()]);
-            }
-            StoryPrivacy::Everyone { except } => (enums::InputPrivacyRule::InputPrivacyValueAllowAll, except),
-            StoryPrivacy::Contacts { except } => (enums::InputPrivacyRule::InputPrivacyValueAllowContacts, except),
-        };
-        let mut rules = vec![allow];
-        if !except.is_empty() {
-            let users = users(except).await?;
-            rules.push(types::InputPrivacyValueDisallowUsers { users }.into());
+        let mut input = Vec::new();
+        for rule in privacy.rules() {
+            input.push(self.input_privacy_rule(&rule).await?);
         }
-        Ok(rules)
+        Ok(input)
     }
 
     /// Posts a story, as this account or as a channel it may post in.

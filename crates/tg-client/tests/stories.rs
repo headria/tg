@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use tg_client::dispatcher::{DeletedStory, Event};
-use tg_client::{CachedPeer, Client, NewStory, PeerId, PeerKind, StoryEdit, StoryPrivacy};
+use tg_client::{CachedPeer, Client, NewStory, PeerId, PeerKind, PrivacyRule, StoryEdit, StoryPrivacy};
 use tg_tl::{enums, functions, types, Deserializable, Identifiable, RemoteCall, Serializable};
 
 const ME: i64 = 1000;
@@ -306,7 +306,7 @@ async fn stories_are_posted_and_edited() {
     );
     assert!(posted.pinned && posted.contacts && posted.noforwards && posted.out && !posted.skipped);
     assert!(!posted.public && !posted.close_friends && !posted.edited);
-    assert_eq!(posted.privacy, [enums::PrivacyRule::PrivacyValueAllowContacts]);
+    assert_eq!(posted.privacy, [PrivacyRule::AllowContacts]);
     assert!(posted.media.is_some());
 
     client
@@ -344,11 +344,11 @@ async fn stories_are_posted_and_edited() {
     assert_eq!(
         sent[0].privacy_rules,
         [
-            enums::InputPrivacyRule::InputPrivacyValueAllowContacts,
             types::InputPrivacyValueDisallowUsers {
                 users: vec![input_ada()]
             }
             .into(),
+            enums::InputPrivacyRule::InputPrivacyValueAllowContacts,
         ]
     );
     assert_eq!(sent[0].period, Some(12 * 3600));
