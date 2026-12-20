@@ -1,0 +1,274 @@
+//! Downloads and uploads, against fake data centres.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use tg_client::{Client, Error, FileLocation};
+use tg_tl::{enums, functions, types, Cursor, Deserializable, Serializable};
+
+const ME: i64 = 1000;
+const MIB: usize = 1024 * 1024;
+const TICKET: &[u8] = b"exported authorization";
+
+fn content(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 7 + i / 4096) as u8).collect()
+}
+
+fn location(dc_id: Option<i32>, size: Option<u64>) -> FileLocation {
+    FileLocation {
+        location: types::InputDocumentFileLocation {
+            id: 1,
+            access_hash: 2,
+            file_reference: vec![3],
+            thumb_size: String::new(),
+        }
+        .into(),
+        dc_id,
+        size,
+    }
+}
+
+fn authorization() -> Vec<u8> {
+    // auth.authorization with userEmpty: the client only needs the call to work.
+    let mut out = Vec::new();
+    0x2ea2c0d4u32.serialize(&mut out);
+    0u32.serialize(&mut out);
+    0xd3bc4b7au32.serialize(&mut out);
+    ME.serialize(&mut out);
+    out
+}
+
+/// What the fakes saw.
+#[derive(Default)]
+struct Seen {
+    exports: Vec<i32>,
+    imports: usize,
+    /// `(offset, limit)` of each `upload.getFile` that DC 4 answered.
+    reads: Vec<(i64, i32)>,
+    /// Uploaded parts by file id and part number, and whether they were big.
+    parts: BTreeMap<(i64, i32), Vec<u8>>,
+    big_totals: Vec<i32>,
+}
+
+struct Fakes {
+    home: FakeDc,
+    files: FakeDc,
+    seen: Arc<Mutex<Seen>>,
+}
+
+/// DC 2 is the account's, and sends files to DC 4, which holds `file`.
+async fn fakes(file: Vec<u8>) -> Fakes {
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let log = seen.clone();
+    let home = FakeDc::start(2, move |call| {
+        let mut fields = Cursor::new(&call.query[4..]);
+        if call.is::<functions::auth::ExportAuthorization>() {
+            log.lock().unwrap().exports.push(i32::deserialize(&mut fields).unwrap());
+            let exported: enums::auth::ExportedAuthorization = types::auth::ExportedAuthorization {
+                id: 9,
+                bytes: TICKET.to_vec(),
+            }
+            .into();
+            vec![Action::Result(exported.to_bytes())]
+        } else if call.is::<functions::upload::GetFile>() {
+            vec![Action::Error(303, "FILE_MIGRATE_4")]
+        } else if call.is::<functions::upload::SaveFilePart>() {
+            let file_id = i64::deserialize(&mut fields).unwrap();
+            let part = i32::deserialize(&mut fields).unwrap();
+            let bytes = Vec::<u8>::deserialize(&mut fields).unwrap();
+            log.lock().unwrap().parts.insert((file_id, part), bytes);
+            vec![Action::Result(true.to_bytes())]
+        } else if call.is::<functions::upload::SaveBigFilePart>() {
+            let file_id = i64::deserialize(&mut fields).unwrap();
+            let part = i32::deserialize(&mut fields).unwrap();
+            let total = i32::deserialize(&mut fields).unwrap();
+            let bytes = Vec::<u8>::deserialize(&mut fields).unwrap();
+            let mut seen = log.lock().unwrap();
+            seen.parts.insert((file_id, part), bytes);
+            seen.big_totals.push(total);
+            vec![Action::Result(true.to_bytes())]
+        } else {
+            panic!("an unexpected request on DC 2");
+        }
+    })
+    .await;
+
+    let log = seen.clone();
+    let mut authorized = false;
+    let files = FakeDc::start(4, move |call| {
+        let mut fields = Cursor::new(&call.query[4..]);
+        if call.is::<functions::auth::ImportAuthorization>() {
+            assert_eq!(i64::deserialize(&mut fields).unwrap(), 9);
+            assert_eq!(Vec::<u8>::deserialize(&mut fields).unwrap(), TICKET);
+            log.lock().unwrap().imports += 1;
+            authorized = true;
+            return vec![Action::Result(authorization())];
+        }
+        assert!(call.is::<functions::upload::GetFile>(), "an unexpected request on DC 4");
+        if !authorized {
+            return vec![Action::Error(401, "AUTH_KEY_UNREGISTERED")];
+        }
+        let _flags = u32::deserialize(&mut fields).unwrap();
+        let _location = enums::InputFileLocation::deserialize(&mut fields).unwrap();
+        let offset = i64::deserialize(&mut fields).unwrap();
+        let limit = i32::deserialize(&mut fields).unwrap();
+        assert_eq!(
+            offset % i64::from(limit),
+            0,
+            "a part that doesn't start on its boundary"
+        );
+        log.lock().unwrap().reads.push((offset, limit));
+        let offset = offset as usize;
+        if offset > file.len() {
+            return vec![Action::Error(400, "OFFSET_INVALID")];
+        }
+        let end = (offset + limit as usize).min(file.len());
+        let answer: enums::upload::File = types::upload::File {
+            r#type: enums::storage::FileType::FilePartial,
+            mtime: 0,
+            bytes: file[offset..end].to_vec(),
+        }
+        .into();
+        vec![Action::Result(answer.to_bytes())]
+    })
+    .await;
+    Fakes { home, files, seen }
+}
+
+async fn client(fakes: &Fakes) -> Client {
+    let mut session = session(2, &[2, 4]);
+    session.user_id = Some(ME);
+    Client::connect(config(&[(2, &fakes.home), (4, &fakes.files)]), session)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_file_on_another_data_centre_is_fetched_there() {
+    let file = content(2 * MIB + MIB / 2 + 7);
+    let fakes = fakes(file.clone()).await;
+    let client = client(&fakes).await;
+
+    let downloaded = client.download_to_vec(&location(Some(4), None)).await.unwrap();
+    assert_eq!(downloaded.len(), file.len());
+    assert!(downloaded == file, "the bytes differ");
+
+    let seen = fakes.seen.lock().unwrap();
+    // The sign-in was copied over once, after the first refusal.
+    assert_eq!((seen.exports.as_slice(), seen.imports), (&[4][..], 1));
+    let mut offsets: Vec<i64> = seen.reads.iter().map(|(offset, _)| *offset).collect();
+    offsets.sort();
+    offsets.dedup();
+    assert!(offsets.starts_with(&[0, MIB as i64, 2 * MIB as i64]), "{offsets:?}");
+    assert!(seen.reads.iter().all(|(_, limit)| *limit == MIB as i32));
+}
+
+#[tokio::test]
+async fn the_home_data_centre_says_where_a_file_is() {
+    let file = content(MIB / 3);
+    let fakes = fakes(file.clone()).await;
+    let client = client(&fakes).await;
+    assert!(client.download_to_vec(&location(None, None)).await.unwrap() == file);
+    assert_eq!(
+        fakes
+            .home
+            .calls()
+            .iter()
+            .filter(|call| call.is::<functions::upload::GetFile>())
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn parts_come_in_order_and_the_end_is_found() {
+    // Exactly two parts, and the size isn't given: the end is an empty
+    // part, and asking past it fails. Neither may break the download.
+    let file = content(2 * MIB);
+    let fakes = fakes(file.clone()).await;
+    let client = client(&fakes).await;
+
+    let mut download = client.download(&location(Some(4), None));
+    let mut parts = Vec::new();
+    while let Some(part) = download.next().await.unwrap() {
+        parts.push(part);
+    }
+    assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [MIB, MIB]);
+    assert!(parts.concat() == file);
+    assert_eq!(download.next().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn with_the_size_known_nothing_past_it_is_asked_for() {
+    let file = content(2 * MIB);
+    let fakes = fakes(file.clone()).await;
+    let client = client(&fakes).await;
+    let path = std::env::temp_dir().join(format!("tg-download-test-{}", std::process::id()));
+    let written = client
+        .download_to_file(&location(Some(4), Some(file.len() as u64)), &path)
+        .await
+        .unwrap();
+    assert_eq!(written, file.len() as u64);
+    assert!(std::fs::read(&path).unwrap() == file);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(fakes.seen.lock().unwrap().reads.len(), 2);
+}
+
+#[tokio::test]
+async fn a_small_file_is_sent_in_parts() {
+    let fakes = fakes(Vec::new()).await;
+    let client = client(&fakes).await;
+    let file = content(MIB + MIB / 5);
+
+    let enums::InputFile::InputFile(sent) = client.upload_bytes("notes.txt", file.clone()).await.unwrap() else {
+        panic!("not a small file");
+    };
+    assert_eq!((sent.parts, sent.name.as_str()), (3, "notes.txt"));
+    let seen = fakes.seen.lock().unwrap();
+    let parts: Vec<(i32, usize)> = seen
+        .parts
+        .iter()
+        .map(|((_, part), bytes)| (*part, bytes.len()))
+        .collect();
+    assert_eq!(parts, [(0, 512 * 1024), (1, 512 * 1024), (2, file.len() - MIB)]);
+    assert!(seen.parts.keys().all(|(id, _)| *id == sent.id));
+    let joined: Vec<u8> = seen.parts.values().flatten().copied().collect();
+    assert!(joined == file);
+}
+
+#[tokio::test]
+async fn a_big_file_is_sent_as_one() {
+    let fakes = fakes(Vec::new()).await;
+    let client = client(&fakes).await;
+    let file = content(10 * MIB + 1);
+    let path = std::env::temp_dir().join(format!("tg-upload-test-{}.bin", std::process::id()));
+    std::fs::write(&path, &file).unwrap();
+
+    let sent = client.upload_file(&path).await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let enums::InputFile::Big(sent) = sent else {
+        panic!("not a big file");
+    };
+    assert_eq!(sent.parts, 21);
+    assert!(sent.name.starts_with("tg-upload-test-"));
+    let seen = fakes.seen.lock().unwrap();
+    assert_eq!(seen.parts.len(), 21);
+    assert!(seen.big_totals.iter().all(|total| *total == 21));
+    let joined: Vec<u8> = seen.parts.values().flatten().copied().collect();
+    assert!(joined == file);
+}
+
+#[tokio::test]
+async fn a_file_above_the_limit_is_refused_before_sending() {
+    let fakes = fakes(Vec::new()).await;
+    let client = client(&fakes).await;
+    let error = client
+        .upload_stream("huge.bin", 3 << 30, tokio::io::empty())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::FileTooLarge { .. }), "{error:?}");
+    assert!(fakes.seen.lock().unwrap().parts.is_empty());
+}

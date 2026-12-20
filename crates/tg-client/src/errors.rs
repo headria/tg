@@ -117,6 +117,8 @@ pub enum Error {
     Unexpected(&'static str),
     /// The peer's access hash is not known, so no request can name it.
     PeerNotCached(crate::peers::PeerId),
+    /// The file is larger than the server takes.
+    FileTooLarge { size: u64, max: u64 },
 }
 
 impl fmt::Display for Error {
@@ -141,6 +143,7 @@ impl fmt::Display for Error {
             Self::Srp(e) => write!(f, "{e}"),
             Self::Unexpected(what) => write!(f, "unexpected answer: {what}"),
             Self::PeerNotCached(id) => write!(f, "peer {id} is not in the peer cache"),
+            Self::FileTooLarge { size, max } => write!(f, "a file of {size} bytes is above the limit of {max}"),
             Self::TransportUnavailable(name) => write!(f, "the {name} transport is not compiled in"),
         }
     }

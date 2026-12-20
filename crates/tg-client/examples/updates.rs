@@ -8,11 +8,12 @@
 //! ```
 //!
 //! Flags: `--session PATH` (`login.session` by default), `--catch-up` to
-//! start with what happened since the last run, `--test`, and `--http`
+//! start with what happened since the last run, `--save-media DIR` to
+//! download the photo or file of each new message, `--test`, and `--http`
 //! (needs `--features http`). Stop it with Ctrl-C. The update state is saved
 //! after each update, so `--catch-up` starts from there next time.
 
-use tg_client::{Client, Config, SessionData, TransportKind};
+use tg_client::{Client, Config, FileLocation, SessionData, TransportKind};
 use tg_tl::enums;
 
 fn text(message: &enums::Message) -> String {
@@ -58,6 +59,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.transport = TransportKind::Http;
     }
 
+    let save_media = args.iter().skip_while(|arg| *arg != "--save-media").nth(1).cloned();
+    if let Some(dir) = &save_media {
+        std::fs::create_dir_all(dir)?;
+    }
+
     let session = SessionData::load(&path)?;
     if session.user_id.is_none() {
         return Err(format!("{path} is not signed in: run the login example first").into());
@@ -72,6 +78,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             update.users.len(),
             update.chats.len()
         );
+        let message = match &update.update {
+            enums::Update::NewMessage(new) => Some(&new.message),
+            enums::Update::NewChannelMessage(new) => Some(&new.message),
+            _ => None,
+        };
+        if let (Some(dir), Some(message)) = (&save_media, message) {
+            if let (Some(location), enums::Message::Message(whole)) = (FileLocation::message(message), message) {
+                let file = std::path::Path::new(dir).join(format!("{}-{}", whole.date, whole.id));
+                let size = client.download_to_file(&location, &file).await?;
+                println!("  saved {size} bytes to {}", file.display());
+            }
+        }
         client.session().await.save(&path)?;
     }
 }

@@ -17,8 +17,10 @@ use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, Remote
 
 pub use crate::connection::TransportKind;
 mod auth;
+mod files;
 
 pub use auth::{LoginToken, PasswordToken, SignInError};
+pub use files::{Download, FileLocation};
 
 use crate::connection::{Connection, Connector};
 use crate::peers::{CachedPeer, PeerCache, PeerId};
@@ -178,6 +180,8 @@ struct State {
     /// The data centre that requests go to.
     dc_id: i32,
     sender: Option<SenderHandle>,
+    /// Connections to other data centres, for files that live there.
+    others: HashMap<i32, SenderHandle>,
 }
 
 impl Client {
@@ -214,6 +218,7 @@ impl Client {
                     session,
                     dc_id,
                     sender: None,
+                    others: HashMap::new(),
                 }),
                 updates_tx,
                 updates: Mutex::new(Updates {
@@ -515,7 +520,81 @@ impl Client {
 
     /// Closes the connection. The next request opens it again.
     pub async fn disconnect(&self) {
-        self.inner.state.lock().await.sender = None;
+        let mut state = self.inner.state.lock().await;
+        state.sender = None;
+        state.others.clear();
+    }
+
+    /// Runs a request on a given data centre, such as the one that holds a
+    /// file. A connection there is opened on first use, with a key of its
+    /// own, and signed in as the same account by copying the authorization
+    /// over (`auth.exportAuthorization`, then `auth.importAuthorization`).
+    pub async fn invoke_in_dc<R: RemoteCall>(&self, dc_id: i32, request: &R) -> Result<R::Return, Error>
+    where
+        R::Return: CollectPeers,
+    {
+        if dc_id == self.dc_id().await {
+            return self.invoke(request).await;
+        }
+        let result = self.invoke_serialized_in_dc(dc_id, request.to_bytes()).await?;
+        let result = R::Return::from_bytes(&result)?;
+        self.peers().extend_from(&result);
+        Ok(result)
+    }
+
+    async fn invoke_serialized_in_dc(&self, dc_id: i32, body: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let mut imported = false;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let sender = self.other_sender(dc_id).await?;
+            let error = match sender.invoke(body.clone(), true).await {
+                Ok(result) => return Ok(result),
+                Err(error) => error,
+            };
+            if attempt == MAX_ATTEMPTS {
+                return Err(error);
+            }
+            let Error::Rpc(rpc) = &error else {
+                return Err(error);
+            };
+            let signed_in = self.inner.state.lock().await.session.user_id.is_some();
+            if rpc.code == 401 && signed_in && !imported {
+                // This key isn't signed in there yet.
+                self.import_authorization(dc_id, &sender).await?;
+                imported = true;
+            } else if let Some(wait) = rpc
+                .wait()
+                .filter(|wait| *wait <= self.inner.config.flood_sleep_threshold)
+            {
+                sleep(wait).await;
+            } else if !rpc.is("CONNECTION_NOT_INITED") {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Signs the connection to another data centre in as this account.
+    async fn import_authorization(&self, dc_id: i32, sender: &SenderHandle) -> Result<(), Error> {
+        let enums::auth::ExportedAuthorization::ExportedAuthorization(exported) =
+            self.invoke(&functions::auth::ExportAuthorization { dc_id }).await?;
+        let request = functions::auth::ImportAuthorization {
+            id: exported.id,
+            bytes: exported.bytes,
+        };
+        sender.invoke(request.to_bytes(), true).await?;
+        Ok(())
+    }
+
+    /// The connection to a data centre that is not the session's own.
+    async fn other_sender(&self, dc_id: i32) -> Result<SenderHandle, Error> {
+        let mut state = self.inner.state.lock().await;
+        if let Some(sender) = state.others.get(&dc_id).filter(|sender| !sender.is_closed()) {
+            return Ok(sender.clone());
+        }
+        let sender = self.open(&mut state, dc_id).await?;
+        state.others.insert(dc_id, sender.clone());
+        Ok(sender)
     }
 
     /// The task that holds the connection to the current data centre,
@@ -538,7 +617,10 @@ impl Client {
         if state.dc_id != from {
             return Ok(());
         }
-        let sender = self.open(&mut state, to).await?;
+        let sender = match state.others.remove(&to).filter(|sender| !sender.is_closed()) {
+            Some(sender) => sender,
+            None => self.open(&mut state, to).await?,
+        };
         state.dc_id = to;
         state.session.dc_id = Some(to);
         state.sender = Some(sender);

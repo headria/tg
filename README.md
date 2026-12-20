@@ -17,7 +17,7 @@ updates in order.
 | `tg-tl` | The generated API (layer 237: 2,702 structs, 689 enums, 913 functions), the serialization traits, and `CollectPeers`, which finds every user and chat inside any value |
 | `tg-crypto` | AES-256-IGE, MTProto 2.0 message encryption, `RSA_PAD`, `pq` factorization, Diffie-Hellman checks, the SRP proof for two-step verification passwords |
 | `tg-mtproto` | Transports (abridged, intermediate, full), the key exchange, the encrypted message envelope, and the session state machine (containers, acknowledgements, RPC results and errors, gzip, salt and bad-message recovery) |
-| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), keeps a peer cache (access hashes, usernames, phone numbers, Bot API ids) filled from every result and update, and saves and loads the session, update state and peers included |
+| `tg-client` | An async client on Tokio: connects over TCP or HTTPS, creates the authorization key, runs typed requests from any number of tasks on one connection, reconnects and sends unanswered requests again, waits out short flood waits, follows the account to another data centre, signs in (bot token; phone code and two-step verification password) and out, delivers updates in order and fetches the ones that were missed (`getDifference`, and per channel `getChannelDifference`), downloads and uploads files (parts in parallel, big files, files on other data centres with the sign-in copied over), keeps a peer cache (access hashes, usernames, phone numbers, Bot API ids) filled from every result and update, and saves and loads the session, update state and peers included |
 
 Everything below the client is free of IO: it turns bytes into bytes, so the
 same code can serve a blocking socket, an async runtime or a test.
@@ -47,12 +47,13 @@ A session file holds the account's keys. Keep it as you would a password.
 
 ## What is next
 
-1. The session stored in SQLite as well as in a file; message ids and peers that were only seen in part (`min`), through the messages they were seen in.
-2. The rest of the session layer: the time window on message ids, answers to
+1. Bot-API-compatible `file_id`s, and CDN downloads.
+2. The session stored in SQLite as well as in a file; message ids and peers that were only seen in part (`min`), through the messages they were seen in.
+3. The rest of the session layer: the time window on message ids, answers to
    the server's state requests, gzip for large requests.
-3. Files, then the high-level methods and types.
-4. The Bot API surface, over MTProto and over HTTPS.
-5. More ways to connect: the obfuscated and padded transports, proxies.
+4. The high-level methods and types.
+5. The Bot API surface, over MTProto and over HTTPS.
+6. More ways to connect: the obfuscated and padded transports, proxies.
 
 ## Building and testing
 
@@ -86,7 +87,8 @@ TG_API_ID=12345 TG_API_HASH=... cargo run -p tg-client --example login -- --bot 
 
 It saves the session to `login.session`, so the next run is already signed in.
 Then `cargo run -p tg-client --example updates` prints updates as they arrive
-(add `-- --catch-up` to start with what was missed since the last run).
+(add `-- --catch-up` to start with what was missed since the last run, and
+`-- --save-media DIR` to download the photos and files of new messages).
 
 `cargo run -p tg-mtproto --example handshake` does the key exchange alone,
 over a blocking socket.
