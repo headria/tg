@@ -132,6 +132,22 @@ impl Message {
         }
     }
 
+    /// A post suggested to a channel in its direct messages, and how it stands.
+    pub fn suggested_post(&self) -> Option<super::SuggestedPost> {
+        match &self.raw {
+            enums::Message::Message(m) => m.suggested_post.as_ref().map(super::SuggestedPost::from_raw),
+            _ => None,
+        }
+    }
+
+    /// The Stars its sender paid to send it, where the chat charges.
+    pub fn paid_stars(&self) -> Option<i64> {
+        match &self.raw {
+            enums::Message::Message(m) => m.paid_message_stars,
+            _ => None,
+        }
+    }
+
     /// In Saved Messages, the chat that the message was saved from.
     pub fn saved_from(&self) -> Option<PeerId> {
         match &self.raw {
@@ -217,6 +233,15 @@ pub struct InputMessage {
     /// Saved to this quick reply shortcut of a business account, by name,
     /// rather than sent. See [`Client::add_quick_reply_message`].
     pub quick_reply: Option<String>,
+    /// In a channel's direct messages, the chat with a user to send in, as
+    /// the channel's admin. See [`Client::direct_chats`].
+    pub direct_chat: Option<enums::InputPeer>,
+    /// The most Stars that sending may spend, where the chat charges for
+    /// messages: its price times the number of messages.
+    pub paid_stars: Option<i64>,
+    /// Suggested to a channel as a post, in its direct messages, rather than
+    /// sent as a message.
+    pub suggested_post: Option<super::SuggestedPost>,
 }
 
 impl From<&str> for InputMessage {
@@ -334,6 +359,25 @@ impl InputMessage {
 
     pub fn effect(mut self, effect: i64) -> Self {
         self.effect = Some(effect);
+        self
+    }
+
+    /// Sends it in a channel's direct messages, in the chat with this user,
+    /// as the channel's admin.
+    pub fn direct_chat(mut self, user: enums::InputPeer) -> Self {
+        self.direct_chat = Some(user);
+        self
+    }
+
+    /// Pays up to this many Stars to send it, where the chat charges.
+    pub fn paid_stars(mut self, stars: i64) -> Self {
+        self.paid_stars = Some(stars);
+        self
+    }
+
+    /// Suggests it to the channel as a post, in the channel's direct messages.
+    pub fn suggest_post(mut self, post: super::SuggestedPost) -> Self {
+        self.suggested_post = Some(post);
         self
     }
 
@@ -473,7 +517,8 @@ impl InputMessage {
 
     pub(super) fn input_reply_to(&self) -> Option<enums::InputReplyTo> {
         if self.reply_to.is_none() && self.topic.is_none() {
-            return None;
+            let monoforum_peer_id = self.direct_chat.clone()?;
+            return Some(types::InputReplyToMonoForum { monoforum_peer_id }.into());
         }
         Some(
             types::InputReplyToMessage {
@@ -484,7 +529,7 @@ impl InputMessage {
                 quote_text: None,
                 quote_entities: None,
                 quote_offset: None,
-                monoforum_peer_id: None,
+                monoforum_peer_id: self.direct_chat.clone(),
                 todo_item_id: None,
                 poll_option: None,
                 quote_rich: None,
@@ -686,8 +731,8 @@ impl Client {
                     send_as: message.send_as.clone(),
                     quick_reply_shortcut: message.quick_reply_shortcut(),
                     effect: message.effect,
-                    allow_paid_stars: None,
-                    suggested_post: None,
+                    allow_paid_stars: message.paid_stars,
+                    suggested_post: message.suggested_post.map(super::SuggestedPost::to_raw),
                     rich_message: None,
                 })
                 .await?
@@ -713,8 +758,8 @@ impl Client {
                     send_as: message.send_as.clone(),
                     quick_reply_shortcut: message.quick_reply_shortcut(),
                     effect: message.effect,
-                    allow_paid_stars: None,
-                    suggested_post: None,
+                    allow_paid_stars: message.paid_stars,
+                    suggested_post: message.suggested_post.map(super::SuggestedPost::to_raw),
                 })
                 .await?
             }
@@ -904,7 +949,7 @@ impl Client {
                 send_as: first.send_as.clone(),
                 quick_reply_shortcut: first.quick_reply_shortcut(),
                 effect: first.effect,
-                allow_paid_stars: None,
+                allow_paid_stars: first.paid_stars,
             })
             .await?;
         Ok(sent_messages(&updates_of(&updates), &random_ids)
@@ -1111,6 +1156,23 @@ impl Client {
         MessageIter::new(self, Source::Replies { chat, message_id })
     }
 
+    /// The messages saved from a chat in Saved Messages, newest first.
+    pub fn saved_history(&self, chat: PeerId) -> MessageIter {
+        MessageIter::new(self, Source::Saved { parent: None, chat })
+    }
+
+    /// The messages of a chat with a user in a channel's direct messages,
+    /// newest first.
+    pub fn direct_chat_history(&self, channel: PeerId, user: PeerId) -> MessageIter {
+        MessageIter::new(
+            self,
+            Source::Saved {
+                parent: Some(channel),
+                chat: user,
+            },
+        )
+    }
+
     /// The messages in a chat (or one forum topic) that mention this
     /// account and that it hasn't read, newest first.
     pub fn unread_mentions(&self, chat: PeerId, topic: Option<i32>) -> MessageIter {
@@ -1263,6 +1325,12 @@ enum Source {
         chat: PeerId,
         message_id: i32,
     },
+    /// The messages saved from a chat in Saved Messages, or with a parent,
+    /// a chat in a channel's direct messages.
+    Saved {
+        parent: Option<PeerId>,
+        chat: PeerId,
+    },
     /// Messages that mention this account and that it hasn't read.
     UnreadMentions {
         chat: PeerId,
@@ -1400,6 +1468,25 @@ impl MessageIter {
                 let request = functions::messages::GetReplies {
                     peer: self.peer(chat).await?,
                     msg_id,
+                    offset_id: self.offset_id,
+                    offset_date: 0,
+                    add_offset: 0,
+                    limit: limit as i32,
+                    max_id: 0,
+                    min_id: 0,
+                    hash: 0,
+                };
+                self.client.invoke(&request).await?
+            }
+            Source::Saved { parent, chat } => {
+                let (parent, chat) = (*parent, *chat);
+                let parent_peer = match parent {
+                    Some(parent) => Some(self.client.input_peer(parent).await?),
+                    None => None,
+                };
+                let request = functions::messages::GetSavedHistory {
+                    parent_peer,
+                    peer: self.peer(chat).await?,
                     offset_id: self.offset_id,
                     offset_date: 0,
                     add_offset: 0,

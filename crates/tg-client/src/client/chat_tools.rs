@@ -90,6 +90,14 @@ pub struct SavedDialog {
     pub pinned: bool,
     /// The last message saved from it, when the answer held it.
     pub top_message: Option<Message>,
+    /// In a channel's direct messages: the messages not yet read, whether
+    /// it was marked unread, the newest messages read each way, and whether
+    /// the user may write without paying.
+    pub unread_count: i32,
+    pub unread_mark: bool,
+    pub read_inbox_max_id: i32,
+    pub read_outbox_max_id: i32,
+    pub free_messages: bool,
 }
 
 impl Client {
@@ -199,6 +207,7 @@ impl Client {
     pub fn saved_dialogs(&self) -> SavedDialogIter {
         SavedDialogIter {
             client: self.clone(),
+            parent: None,
             offset_date: 0,
             offset_id: 0,
             offset_peer: enums::InputPeer::Empty,
@@ -232,15 +241,28 @@ fn saved_dialogs(answer: enums::messages::SavedDialogs) -> (Vec<SavedDialog>, bo
     let dialogs = dialogs
         .iter()
         .map(|dialog| {
-            let (peer, pinned, top) = match dialog {
-                enums::SavedDialog::SavedDialog(dialog) => (&dialog.peer, dialog.pinned, dialog.top_message),
-                enums::SavedDialog::MonoForumDialog(dialog) => (&dialog.peer, false, dialog.top_message),
-            };
-            let chat = PeerId::from_peer(peer);
-            SavedDialog {
-                chat,
-                pinned,
-                top_message: messages.iter().find(|message| message.id() == top).cloned(),
+            let top_message = |top: i32| messages.iter().find(|message| message.id() == top).cloned();
+            match dialog {
+                enums::SavedDialog::SavedDialog(dialog) => SavedDialog {
+                    chat: PeerId::from_peer(&dialog.peer),
+                    pinned: dialog.pinned,
+                    top_message: top_message(dialog.top_message),
+                    unread_count: 0,
+                    unread_mark: false,
+                    read_inbox_max_id: 0,
+                    read_outbox_max_id: 0,
+                    free_messages: false,
+                },
+                enums::SavedDialog::MonoForumDialog(dialog) => SavedDialog {
+                    chat: PeerId::from_peer(&dialog.peer),
+                    pinned: false,
+                    top_message: top_message(dialog.top_message),
+                    unread_count: dialog.unread_count,
+                    unread_mark: dialog.unread_mark,
+                    read_inbox_max_id: dialog.read_inbox_max_id,
+                    read_outbox_max_id: dialog.read_outbox_max_id,
+                    free_messages: dialog.nopaid_messages_exception,
+                },
             }
         })
         .collect();
@@ -250,6 +272,8 @@ fn saved_dialogs(answer: enums::messages::SavedDialogs) -> (Vec<SavedDialog>, bo
 /// The dialogs of Saved Messages, page by page. See [`Client::saved_dialogs`].
 pub struct SavedDialogIter {
     client: Client,
+    /// The channel whose direct messages these are.
+    pub(super) parent: Option<PeerId>,
     offset_date: i32,
     offset_id: i32,
     offset_peer: enums::InputPeer,
@@ -282,7 +306,10 @@ impl SavedDialogIter {
         let limit = self.remaining.unwrap_or(BATCH).min(BATCH);
         let request = functions::messages::GetSavedDialogs {
             exclude_pinned: false,
-            parent_peer: None,
+            parent_peer: match self.parent {
+                Some(parent) => Some(self.client.input_peer(parent).await?),
+                None => None,
+            },
             offset_date: self.offset_date,
             offset_id: self.offset_id,
             offset_peer: self.offset_peer.clone(),

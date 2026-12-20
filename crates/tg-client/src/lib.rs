@@ -59,11 +59,12 @@ pub use client::{
     PollResults, PostInteractions, PostSearchLimits, PostStats, PrivacyKey, PrivacyRule, ProfileColor, PublicForward,
     PublicForwardIter, QrLogin, QuickReply, Reaction, ReactionCount, Recipients, ReportResult, ResaleGiftIter,
     ResaleOrder, ResolvedChatLink, Revoked, SavedDialog, SavedDialogIter, SavedGif, SavedGift, SavedGiftIter, SendAs,
-    Session, ShippingAddress, ShippingOption, SignInError, SignUpToken, Sound, StarsAmount, StarsTransaction,
-    StatsGraph, StatsValue, Sticker, StickerSet, StickerSetKind, Story, StoryEdit, StoryFeed, StoryIter, StoryPrivacy,
-    StoryViewer, StoryViewerIter, StoryViews, TermsOfService, Timezone, TopAdmin, TopPeerCategory, TopPeers, TopPoster,
-    Topic, TopicEdit, TopicIter, TransactionIter, TransactionPeer, TransportKind, UniqueGift, UserStatus,
-    ValidatedOrderInfo, VideoInfo, WebApp, WebAppOptions, WorkHours, MINUTES_PER_WEEK, STARS,
+    Session, ShippingAddress, ShippingOption, SignInError, SignUpToken, Song, SongIter, Sound, StarsAmount,
+    StarsTransaction, StatsGraph, StatsValue, Sticker, StickerSet, StickerSetKind, Story, StoryEdit, StoryFeed,
+    StoryIter, StoryPrivacy, StoryViewer, StoryViewerIter, StoryViews, SuggestedPost, TermsOfService, Timezone,
+    TopAdmin, TopPeerCategory, TopPeers, TopPoster, Topic, TopicEdit, TopicIter, TransactionIter, TransactionPeer,
+    TransportKind, UniqueGift, UserStatus, ValidatedOrderInfo, VideoInfo, WebApp, WebAppOptions, WorkHours,
+    MINUTES_PER_WEEK, STARS,
 };
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;

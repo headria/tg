@@ -33,6 +33,14 @@ pub struct NewPoll {
     /// Closes at this time, in seconds since 1970.
     pub close_date: Option<i32>,
     pub shuffle_answers: bool,
+    /// Voters may add answers of their own. See [`Client::add_poll_answer`].
+    pub open_answers: bool,
+    /// A vote can't be taken back or changed.
+    pub revoting_disabled: bool,
+    /// The results show only once the poll is closed.
+    pub hide_results_until_close: bool,
+    /// In a channel, only its subscribers may vote.
+    pub subscribers_only: bool,
 }
 
 impl NewPoll {
@@ -47,6 +55,10 @@ impl NewPoll {
             close_period: None,
             close_date: None,
             shuffle_answers: false,
+            open_answers: false,
+            revoting_disabled: false,
+            hide_results_until_close: false,
+            subscribers_only: false,
         }
     }
 
@@ -86,6 +98,26 @@ impl NewPoll {
         self
     }
 
+    pub fn open_answers(mut self) -> Self {
+        self.open_answers = true;
+        self
+    }
+
+    pub fn no_revoting(mut self) -> Self {
+        self.revoting_disabled = true;
+        self
+    }
+
+    pub fn hide_results_until_close(mut self) -> Self {
+        self.hide_results_until_close = true;
+        self
+    }
+
+    pub fn subscribers_only(mut self) -> Self {
+        self.subscribers_only = true;
+        self
+    }
+
     pub(super) fn into_media(self) -> enums::InputMedia {
         let poll = types::Poll {
             id: random_id(),
@@ -93,12 +125,12 @@ impl NewPoll {
             public_voters: self.public_voters,
             multiple_choice: self.multiple_choice,
             quiz: self.correct.is_some(),
-            open_answers: false,
-            revoting_disabled: false,
+            open_answers: self.open_answers,
+            revoting_disabled: self.revoting_disabled,
             shuffle_answers: self.shuffle_answers,
-            hide_results_until_close: false,
+            hide_results_until_close: self.hide_results_until_close,
             creator: false,
-            subscribers_only: false,
+            subscribers_only: self.subscribers_only,
             question: plain(self.question),
             answers: self
                 .answers
@@ -363,6 +395,32 @@ impl Client {
         }
         .media(media);
         self.edit_message(chat, message.id(), edit).await
+    }
+
+    /// Adds an answer to a poll that takes new ones
+    /// ([`NewPoll::open_answers`]).
+    pub async fn add_poll_answer(&self, chat: PeerId, message_id: i32, answer: &str) -> Result<(), Error> {
+        let request = functions::messages::AddPollAnswer {
+            peer: self.input_peer(chat).await?,
+            msg_id: message_id,
+            answer: types::InputPollAnswer {
+                text: plain(answer.to_owned()),
+                media: None,
+            }
+            .into(),
+        };
+        self.invoke(&request).await.map(drop)
+    }
+
+    /// Takes an answer out of a poll, by its option bytes, as the poll's
+    /// answers name them.
+    pub async fn delete_poll_answer(&self, chat: PeerId, message_id: i32, option: &[u8]) -> Result<(), Error> {
+        let request = functions::messages::DeletePollAnswer {
+            peer: self.input_peer(chat).await?,
+            msg_id: message_id,
+            option: option.to_vec(),
+        };
+        self.invoke(&request).await.map(drop)
     }
 
     /// Sets this account's reactions to a message, in place of those it
