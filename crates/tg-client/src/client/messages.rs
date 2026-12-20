@@ -812,6 +812,27 @@ impl Client {
         self.send_message(chat, caption.into().document(file, &name)).await
     }
 
+    /// Media as albums and paid media take them: uploads are stored with
+    /// `messages.uploadMedia` first, and the rest are kept as they are.
+    pub(super) async fn stored_media(
+        &self,
+        peer: &enums::InputPeer,
+        media: enums::InputMedia,
+    ) -> Result<enums::InputMedia, Error> {
+        match media {
+            media @ (enums::InputMedia::UploadedPhoto(_) | enums::InputMedia::UploadedDocument(_)) => {
+                let request = functions::messages::UploadMedia {
+                    business_connection_id: None,
+                    peer: peer.clone(),
+                    media,
+                };
+                let stored = self.invoke(&request).await?;
+                input_media(&stored).ok_or(Error::Unexpected("uploaded media came back as something else"))
+            }
+            media => Ok(media),
+        }
+    }
+
     /// Sends photos and files together, as one album of two to ten.
     ///
     /// Each message needs media; its text is that item's caption. How the
@@ -827,18 +848,7 @@ impl Client {
             let media = message
                 .media
                 .ok_or(Error::Unexpected("an album's message has no media"))?;
-            let media = match media {
-                media @ (enums::InputMedia::UploadedPhoto(_) | enums::InputMedia::UploadedDocument(_)) => {
-                    let request = functions::messages::UploadMedia {
-                        business_connection_id: None,
-                        peer: peer.clone(),
-                        media,
-                    };
-                    let stored = self.invoke(&request).await?;
-                    input_media(&stored).ok_or(Error::Unexpected("uploaded media came back as something else"))?
-                }
-                media => media,
-            };
+            let media = self.stored_media(&peer, media).await?;
             let random_id = random_id();
             random_ids.push(random_id);
             multi_media.push(

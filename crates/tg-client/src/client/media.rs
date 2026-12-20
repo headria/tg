@@ -266,6 +266,84 @@ impl Client {
     }
 }
 
+/// One item of paid media: before it is bought, a preview; after, the media.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaidMediaItem {
+    Preview {
+        width: Option<i32>,
+        height: Option<i32>,
+        /// For a video, in seconds.
+        video_duration: Option<i32>,
+    },
+    Media(Box<enums::MessageMedia>),
+}
+
+/// Photos and videos that are paid for in Stars to be seen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaidMedia {
+    pub stars: i64,
+    pub items: Vec<PaidMediaItem>,
+}
+
+impl PaidMedia {
+    /// `None` for media that are not paid media.
+    pub fn from_media(media: &enums::MessageMedia) -> Option<Self> {
+        let enums::MessageMedia::PaidMedia(media) = media else {
+            return None;
+        };
+        let items = media
+            .extended_media
+            .iter()
+            .map(|item| match item {
+                enums::MessageExtendedMedia::Preview(preview) => PaidMediaItem::Preview {
+                    width: preview.w,
+                    height: preview.h,
+                    video_duration: preview.video_duration,
+                },
+                enums::MessageExtendedMedia::MessageExtendedMedia(bought) => PaidMediaItem::Media(bought.media.clone()),
+            })
+            .collect();
+        Some(Self {
+            stars: media.stars_amount,
+            items,
+        })
+    }
+}
+
+impl Message {
+    /// The paid media that the message holds, if it holds them.
+    pub fn paid_media(&self) -> Option<PaidMedia> {
+        PaidMedia::from_media(self.media()?)
+    }
+}
+
+impl Client {
+    /// Sends photos and videos that are seen once paid for, at `stars`
+    /// for them all, with the message's text as their caption. A bot can
+    /// set a `payload` for itself, which it gets back with each purchase.
+    /// The message's own media, if any, are left out.
+    pub async fn send_paid_media(
+        &self,
+        chat: PeerId,
+        stars: i64,
+        media: Vec<enums::InputMedia>,
+        payload: Option<&str>,
+        caption: impl Into<InputMessage>,
+    ) -> Result<Message, Error> {
+        let peer = self.input_peer(chat).await?;
+        let mut extended_media = Vec::with_capacity(media.len());
+        for media in media {
+            extended_media.push(self.stored_media(&peer, media).await?);
+        }
+        let paid = types::InputMediaPaidMedia {
+            stars_amount: stars,
+            extended_media,
+            payload: payload.map(str::to_owned),
+        };
+        self.send_message(chat, caption.into().media(paid)).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

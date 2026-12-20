@@ -23,6 +23,7 @@ mod bots;
 mod business;
 mod chat_settings;
 mod chats;
+mod checklists;
 mod contacts;
 mod files;
 mod folder_links;
@@ -47,12 +48,13 @@ pub use chat_settings::SendAs;
 pub use chats::{
     AdminRights, ChatInfo, Dialog, DialogIter, FullChat, Member, MemberFilter, MemberIter, MemberStatus, Permissions,
 };
+pub use checklists::{Checklist, ChecklistTask, NewChecklist};
 pub use contacts::{Contact, NewContact, UserStatus};
 pub use files::{Download, FileLocation};
 pub use folder_links::{FolderLink, FolderLinkInfo};
 pub use folders::Folder;
 pub use invites::{InviteAdmin, InviteLink, InviteLinkIter, InviteLinkSettings, Joiner, JoinerIter, Revoked};
-pub use media::{AudioInfo, VideoInfo};
+pub use media::{AudioInfo, PaidMedia, PaidMediaItem, VideoInfo};
 pub use message_tools::{AdminLogEvent, AdminLogIter, Discussion, MessageViews, WebApp, WebAppOptions};
 pub use messages::{InputMessage, Message, MessageIter};
 pub use payments::{
