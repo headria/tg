@@ -446,6 +446,12 @@ pub struct UniqueGift {
     pub owner_name: Option<String>,
     pub issued: i32,
     pub total: i32,
+    /// Made by crafting other gifts together.
+    pub crafted: bool,
+    /// In thousandths, the chance that crafting with it makes a new gift.
+    pub craft_chance_permille: Option<i32>,
+    /// The least that an offer to buy it may be, in Stars.
+    pub offer_min_stars: Option<i32>,
 }
 
 impl UniqueGift {
@@ -475,6 +481,9 @@ pub struct Gift {
     pub total: Option<i32>,
     pub birthday: bool,
     pub require_premium: bool,
+    /// A gift sold at auction, by its name in links: see
+    /// [`Client::gift_auction`].
+    pub auction_slug: Option<String>,
     /// For an upgraded gift.
     pub unique: Option<UniqueGift>,
 }
@@ -495,6 +504,7 @@ impl Gift {
                 total: gift.availability_total,
                 birthday: gift.birthday,
                 require_premium: gift.require_premium,
+                auction_slug: gift.auction_slug.clone(),
                 unique: None,
             },
             enums::StarGift::Unique(gift) => Self {
@@ -510,6 +520,7 @@ impl Gift {
                 total: Some(gift.availability_total),
                 birthday: false,
                 require_premium: gift.require_premium,
+                auction_slug: None,
                 unique: Some(UniqueGift {
                     gift_id: gift.gift_id,
                     slug: gift.slug.clone(),
@@ -518,6 +529,9 @@ impl Gift {
                     owner_name: gift.owner_name.clone(),
                     issued: gift.availability_issued,
                     total: gift.availability_total,
+                    crafted: gift.crafted,
+                    craft_chance_permille: gift.craft_chance_permille,
+                    offer_min_stars: gift.offer_min_stars,
                 }),
             },
         }
@@ -807,6 +821,7 @@ impl Client {
         SavedGiftIter {
             client: self.clone(),
             chat,
+            craft: None,
             filter: GiftFilter::default(),
             offset: String::new(),
             remaining: None,
@@ -1018,6 +1033,8 @@ struct GiftFilter {
 pub struct SavedGiftIter {
     client: Client,
     chat: PeerId,
+    /// The gifts that may be crafted with this one, rather than a chat's.
+    pub(super) craft: Option<i64>,
     filter: GiftFilter,
     offset: String,
     remaining: Option<usize>,
@@ -1083,6 +1100,29 @@ impl SavedGiftIter {
 
     async fn fetch(&mut self) -> Result<(), Error> {
         let limit = self.remaining.unwrap_or(BATCH).min(BATCH);
+        let page = match self.craft {
+            Some(gift_id) => {
+                let request = functions::payments::GetCraftStarGifts {
+                    gift_id,
+                    offset: self.offset.clone(),
+                    limit: limit as i32,
+                };
+                self.client.invoke(&request).await?
+            }
+            None => self.fetch_saved(limit).await?,
+        };
+        let enums::payments::SavedStarGifts::SavedStarGifts(page) = page;
+        match page.next_offset {
+            Some(offset) if !page.gifts.is_empty() => self.offset = offset,
+            _ => self.done = true,
+        }
+        let chat = self.chat;
+        self.buffer
+            .extend(page.gifts.iter().map(|gift| SavedGift::from_raw(gift, chat)));
+        Ok(())
+    }
+
+    async fn fetch_saved(&self, limit: usize) -> Result<enums::payments::SavedStarGifts, Error> {
         let request = functions::payments::GetSavedStarGifts {
             exclude_unsaved: self.filter.exclude_hidden,
             exclude_saved: self.filter.exclude_shown,
@@ -1098,14 +1138,6 @@ impl SavedGiftIter {
             offset: self.offset.clone(),
             limit: limit as i32,
         };
-        let enums::payments::SavedStarGifts::SavedStarGifts(page) = self.client.invoke(&request).await?;
-        match page.next_offset {
-            Some(offset) if !page.gifts.is_empty() => self.offset = offset,
-            _ => self.done = true,
-        }
-        let chat = self.chat;
-        self.buffer
-            .extend(page.gifts.iter().map(|gift| SavedGift::from_raw(gift, chat)));
-        Ok(())
+        self.client.invoke(&request).await
     }
 }
