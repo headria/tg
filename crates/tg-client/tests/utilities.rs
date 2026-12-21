@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::*;
 use tg_client::dispatcher::{compose, Dispatcher};
-use tg_client::Client;
+use tg_client::{Client, Error};
 use tg_tl::mtproto::{functions as mt_fn, types as mt};
 use tg_tl::{enums, functions, types, Deserializable, Serializable};
 
@@ -154,5 +154,134 @@ async fn idling_ends_when_the_program_is_asked_to_stop() {
             .await
             .unwrap()
             .unwrap();
+    }
+}
+
+/// A data centre whose `help.getNearestDc` fails with `errors`, one per
+/// call, then answers; `None` gives no answer at all.
+async fn flaky(dc_id: i32, errors: Vec<Option<(i32, &'static str)>>) -> FakeDc {
+    let mut errors = errors.into_iter();
+    FakeDc::start(dc_id, move |call| {
+        // The client lets go of a request that took too long.
+        if call.is::<mt_fn::RpcDropAnswer>() {
+            return vec![Action::Result(0xcd78e586u32.to_le_bytes().to_vec())];
+        }
+        assert!(call.is::<functions::help::GetNearestDc>());
+        match errors.next() {
+            Some(Some((code, message))) => vec![Action::Error(code, message)],
+            Some(None) => Vec::new(),
+            None => vec![Action::Result(nearest_dc(dc_id))],
+        }
+    })
+    .await
+}
+
+fn asked(dc: &FakeDc) -> usize {
+    dc.calls()
+        .iter()
+        .filter(|call| call.is::<functions::help::GetNearestDc>())
+        .count()
+}
+
+async fn retrying(dc: &FakeDc, retries: u32, timeout: Option<Duration>) -> Client {
+    let mut config = config(&[(2, dc)]);
+    config.server_error_retries = retries;
+    config.retry_delay = Duration::from_millis(60);
+    config.request_timeout = timeout;
+    Client::connect(config, session(2, &[2])).await.unwrap()
+}
+
+#[tokio::test]
+async fn server_errors_are_tried_again_if_asked() {
+    // Not by default.
+    let dc = flaky(2, vec![Some((500, "INTERNAL"))]).await;
+    let client = Client::connect(config(&[(2, &dc)]), session(2, &[2])).await.unwrap();
+    let error = client.invoke(&functions::help::GetNearestDc {}).await.unwrap_err();
+    assert!(matches!(&error, Error::Rpc(rpc) if rpc.code == 500), "{error:?}");
+    assert_eq!(asked(&dc), 1);
+
+    // Twice, after a wait each time.
+    let dc = flaky(2, vec![Some((500, "INTERNAL")), Some((-503, "Timeout"))]).await;
+    let client = retrying(&dc, 2, None).await;
+    let started = std::time::Instant::now();
+    client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_millis(120),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(asked(&dc), 3);
+
+    // Out of retries, the last error.
+    let dc = flaky(2, vec![Some((500, "INTERNAL")), Some((502, "BAD_GATEWAY"))]).await;
+    let client = retrying(&dc, 1, None).await;
+    let error = client.invoke(&functions::help::GetNearestDc {}).await.unwrap_err();
+    assert!(matches!(&error, Error::Rpc(rpc) if rpc.code == 502), "{error:?}");
+    assert_eq!(asked(&dc), 2);
+
+    // Errors that won't pass go back at once.
+    let dc = flaky(2, vec![Some((400, "BAD_REQUEST"))]).await;
+    let client = retrying(&dc, 3, None).await;
+    assert!(client.invoke(&functions::help::GetNearestDc {}).await.is_err());
+    assert_eq!(asked(&dc), 1);
+}
+
+#[tokio::test]
+async fn a_request_without_an_answer_in_time_fails_or_goes_again() {
+    let dc = flaky(2, vec![None]).await;
+    let client = retrying(&dc, 0, Some(Duration::from_millis(200))).await;
+    let error = client.invoke(&functions::help::GetNearestDc {}).await.unwrap_err();
+    assert!(matches!(error, Error::TimedOut), "{error:?}");
+    assert_eq!(error.to_string(), "the request had no answer in time");
+
+    let dc = flaky(2, vec![None]).await;
+    let client = retrying(&dc, 1, Some(Duration::from_millis(200))).await;
+    client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
+    assert_eq!(asked(&dc), 2);
+}
+
+#[tokio::test]
+async fn requests_on_other_data_centres_are_tried_again_too() {
+    let home = flaky(2, Vec::new()).await;
+    let other = flaky(4, vec![Some((500, "INTERNAL")), None]).await;
+    let mut config = config(&[(2, &home), (4, &other)]);
+    config.server_error_retries = 2;
+    config.retry_delay = Duration::from_millis(10);
+    config.request_timeout = Some(Duration::from_millis(200));
+    let client = Client::connect(config, session(2, &[2, 4])).await.unwrap();
+    client.invoke_in_dc(4, &functions::help::GetNearestDc {}).await.unwrap();
+    assert_eq!(asked(&other), 3);
+    assert_eq!(asked(&home), 0);
+}
+
+#[tokio::test]
+async fn connections_that_wont_open_are_tried_again_too() {
+    // DC 2 listens, until it doesn't; DC 4 never does.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut config = tg_client::Config::new(API_ID, "hash");
+    config.transport = tg_client::TransportKind::Intermediate;
+    config.dc_addresses = [(2, listener.local_addr().unwrap()), (4, closed)].into();
+    config.server_error_retries = 2;
+    config.retry_delay = Duration::from_millis(100);
+    let client = Client::connect(config, session(2, &[2, 4])).await.unwrap();
+    client.disconnect().await;
+    drop(listener);
+
+    for dc_id in [2, 4] {
+        let started = std::time::Instant::now();
+        let error = client
+            .invoke_in_dc(dc_id, &functions::help::GetNearestDc {})
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Io(_)), "{error:?}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(200),
+            "DC {dc_id}: {:?}",
+            started.elapsed()
+        );
     }
 }

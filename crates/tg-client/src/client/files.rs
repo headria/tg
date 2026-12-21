@@ -183,6 +183,9 @@ pub struct Download {
     /// Where the file comes from once the server sends it to a CDN.
     cdn: CdnSlot,
     started: bool,
+    /// The download's turn among file transfers, from its first part to
+    /// its last.
+    turn: Option<tokio::sync::OwnedSemaphorePermit>,
     done: bool,
     tasks: JoinSet<(i64, Result<Vec<u8>, Error>)>,
     /// Where the next part to ask for starts.
@@ -206,6 +209,7 @@ impl Download {
             return Ok(None);
         }
         if !self.started {
+            self.turn = self.client.transfer_turn().await;
             // The first part says where the file is, if that wasn't known,
             // so it comes alone.
             self.started = true;
@@ -231,6 +235,7 @@ impl Download {
             }
             let Some(joined) = self.tasks.join_next().await else {
                 self.done = true;
+                self.turn = None;
                 return Ok(None);
             };
             let (offset, part) = match joined {
@@ -262,6 +267,7 @@ impl Download {
         let last = (part.len() as i64) < DOWNLOAD_PART as i64 || self.end.is_some_and(|end| self.read_offset >= end);
         if last {
             self.done = true;
+            self.turn = None;
             self.tasks.abort_all();
         } else if self.next_offset < self.read_offset {
             self.next_offset = self.read_offset;
@@ -287,6 +293,7 @@ impl Client {
             dc_id: location.dc_id,
             cdn: CdnSlot::default(),
             started: false,
+            turn: None,
             done: false,
             tasks: JoinSet::new(),
             next_offset: 0,
@@ -567,6 +574,7 @@ impl Client {
         if parts > MAX_PARTS {
             return Err(too_large(size));
         }
+        let _turn = self.transfer_turn().await;
         let big = size > BIG_FILE;
         let file_id = i64::from_le_bytes(tg_crypto::random_array());
 

@@ -261,6 +261,21 @@ pub struct Config {
     /// The data centres' public RSA keys, for servers that are not
     /// Telegram's. `None` uses Telegram's own.
     pub server_keys: Option<Vec<tg_crypto::rsa::PublicKey>>,
+    /// How many times a request is made again after an error that may
+    /// pass (the server's own errors, from 500 up, and its `-503` timeout;
+    /// a request without an answer in time; a connection that can't be
+    /// opened again), waiting [`retry_delay`](Self::retry_delay) before each
+    /// time. Kurigram makes three. Messages carry random ids, so that one
+    /// sent again is not sent twice.
+    pub server_error_retries: u32,
+    pub retry_delay: Duration,
+    /// How long a request may wait for its answer before it fails with
+    /// [`Error::TimedOut`]; `None` waits as long as it takes.
+    pub request_timeout: Option<Duration>,
+    /// How many file downloads and uploads may run at once (each with its
+    /// parts in parallel); those over it wait their turn. `None` has no
+    /// limit.
+    pub max_concurrent_transmissions: Option<usize>,
 }
 
 impl Config {
@@ -289,6 +304,10 @@ impl Config {
             pfs: None,
             pfs_switch_wait: Duration::from_secs(10),
             server_keys: None,
+            server_error_retries: 0,
+            retry_delay: Duration::from_secs(1),
+            request_timeout: None,
+            max_concurrent_transmissions: None,
         }
     }
 
@@ -357,6 +376,10 @@ impl fmt::Debug for Config {
             .field("catch_up", &self.catch_up)
             .field("pfs", &self.pfs)
             .field("pfs_switch_wait", &self.pfs_switch_wait)
+            .field("server_error_retries", &self.server_error_retries)
+            .field("retry_delay", &self.retry_delay)
+            .field("request_timeout", &self.request_timeout)
+            .field("max_concurrent_transmissions", &self.max_concurrent_transmissions)
             .finish_non_exhaustive()
     }
 }
@@ -399,6 +422,8 @@ struct Inner {
     cdn: Mutex<Cdn>,
     /// The data centre of each business connection seen, by its id.
     business_dcs: std::sync::Mutex<HashMap<String, i32>>,
+    /// Turns for file transfers, with [`Config::max_concurrent_transmissions`].
+    transfers: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// What it takes to connect to a CDN data centre.
@@ -450,6 +475,9 @@ impl Client {
         for peer in std::mem::take(&mut session.peers) {
             peers.insert(peer);
         }
+        let transfers = config
+            .max_concurrent_transmissions
+            .map(|limit| Arc::new(tokio::sync::Semaphore::new(limit.max(1))));
         let client = Self {
             inner: Arc::new(Inner {
                 peers: std::sync::Mutex::new(peers),
@@ -476,6 +504,7 @@ impl Client {
                 saved: Mutex::new(None),
                 cdn: Mutex::new(Cdn::default()),
                 business_dcs: std::sync::Mutex::new(HashMap::new()),
+                transfers,
             }),
             business: None,
         };
@@ -575,18 +604,30 @@ impl Client {
     /// `take_updates`, the updates in its answer are handled as updates.
     async fn invoke_serialized_here(&self, body: Vec<u8>, take_updates: bool) -> Result<Vec<u8>, Error> {
         let mut attempt = 0;
+        let mut retries = 0;
         loop {
-            attempt += 1;
-            let (sender, dc_id) = self.sender().await?;
-            let error = match sender.invoke(body.clone(), true).await {
+            let (sender, dc_id) = match self.sender().await {
+                Ok(found) => found,
+                Err(error) if self.retry(&error, &mut retries) => {
+                    sleep(self.inner.config.retry_delay).await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let error = match self.send(&sender, body.clone()).await {
                 Ok(result) => {
                     if take_updates {
                         self.take_updates_from(&result);
                     }
                     return Ok(result);
                 }
+                Err(error) if self.retry(&error, &mut retries) => {
+                    sleep(self.inner.config.retry_delay).await;
+                    continue;
+                }
                 Err(error) => error,
             };
+            attempt += 1;
             if attempt == MAX_ATTEMPTS {
                 return Err(error);
             }
@@ -778,6 +819,12 @@ impl Client {
         let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(updates)));
     }
 
+    /// Waits for a file transfer's turn, when their number is limited.
+    pub(crate) async fn transfer_turn(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let transfers = self.inner.transfers.clone()?;
+        Some(transfers.acquire_owned().await.expect("never closed"))
+    }
+
     /// The account changed: updates start over.
     pub(crate) fn restart_updates(&self) {
         self.inner.restart_updates.store(true, Ordering::SeqCst);
@@ -956,13 +1003,25 @@ impl Client {
     async fn invoke_serialized_in_dc(&self, dc_id: i32, body: Vec<u8>) -> Result<Vec<u8>, Error> {
         let mut imported = false;
         let mut attempt = 0;
+        let mut retries = 0;
         loop {
-            attempt += 1;
-            let sender = self.other_sender(dc_id).await?;
-            let error = match sender.invoke(body.clone(), true).await {
+            let sender = match self.other_sender(dc_id).await {
+                Ok(sender) => sender,
+                Err(error) if self.retry(&error, &mut retries) => {
+                    sleep(self.inner.config.retry_delay).await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let error = match self.send(&sender, body.clone()).await {
                 Ok(result) => return Ok(result),
+                Err(error) if self.retry(&error, &mut retries) => {
+                    sleep(self.inner.config.retry_delay).await;
+                    continue;
+                }
                 Err(error) => error,
             };
+            attempt += 1;
             if attempt == MAX_ATTEMPTS {
                 return Err(error);
             }
@@ -983,6 +1042,31 @@ impl Client {
                 return Err(error);
             }
         }
+    }
+
+    /// Sends a request on a connection, within the request timeout.
+    async fn send(&self, sender: &SenderHandle, body: Vec<u8>) -> Result<Vec<u8>, Error> {
+        match self.inner.config.request_timeout {
+            Some(limit) => tokio::time::timeout(limit, sender.invoke(body, true))
+                .await
+                .unwrap_or(Err(Error::TimedOut)),
+            None => sender.invoke(body, true).await,
+        }
+    }
+
+    /// Whether to make a request again after this error: for errors that
+    /// may pass, while retries are left. Counts the retry.
+    fn retry(&self, error: &Error, retries: &mut u32) -> bool {
+        let passing = match error {
+            Error::Rpc(rpc) => rpc.code >= 500 || rpc.code == -503,
+            Error::TimedOut | Error::Disconnected { .. } | Error::Io(_) => true,
+            _ => false,
+        };
+        if !passing || *retries >= self.inner.config.server_error_retries {
+            return false;
+        }
+        *retries += 1;
+        true
     }
 
     /// Signs the connection to another data centre in as this account.

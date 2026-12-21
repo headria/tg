@@ -135,6 +135,8 @@ pub enum Error {
     /// A transfer's progress callback stopped it (as Kurigram's
     /// `stop_transmission` does).
     Stopped,
+    /// A request had no answer within [`Config::request_timeout`](crate::Config::request_timeout).
+    TimedOut,
 }
 
 impl fmt::Display for Error {
@@ -167,6 +169,7 @@ impl fmt::Display for Error {
             Self::CdnHashMismatch { offset } => write!(f, "the CDN's part at {offset} doesn't match its hash"),
             Self::Secret(e) => write!(f, "{e}"),
             Self::Stopped => f.write_str("the transfer was stopped"),
+            Self::TimedOut => f.write_str("the request had no answer in time"),
         }
     }
 }

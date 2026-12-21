@@ -514,3 +514,47 @@ async fn a_message_downloads_its_own_file() {
     assert!(std::fs::read(&path).unwrap() == file);
     std::fs::remove_file(&path).unwrap();
 }
+
+#[tokio::test]
+async fn transfers_over_the_limit_wait_their_turn() {
+    let file = content(2 * MIB + 5);
+    let fakes = fakes(file.clone()).await;
+    let mut session = session(2, &[2, 4]);
+    session.user_id = Some(ME);
+    let mut config = config(&[(2, &fakes.home), (4, &fakes.files)]);
+    config.max_concurrent_transmissions = Some(1);
+    let client = Client::connect(config, session).await.unwrap();
+    let whole = location(Some(4), Some(file.len() as u64));
+
+    // A download under way holds the only turn.
+    let mut first = client.download(&whole);
+    first.next().await.unwrap().unwrap();
+    let second = tokio::spawn({
+        let (client, whole) = (client.clone(), whole.clone());
+        async move { client.download_to_vec(&whole).await }
+    });
+    let upload = tokio::spawn({
+        let client = client.clone();
+        async move { client.upload_bytes("a.bin", vec![1; 10]).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!second.is_finished() && !upload.is_finished());
+
+    // Finished, it gives the turn on.
+    while first.next().await.unwrap().is_some() {}
+    assert!(second.await.unwrap().unwrap() == file);
+    upload.await.unwrap().unwrap();
+
+    // So does one dropped half way.
+    let mut dropped = client.download(&whole);
+    dropped.next().await.unwrap().unwrap();
+    drop(dropped);
+    assert!(client.download_to_vec(&whole).await.unwrap() == file);
+
+    // Without a limit, transfers don't wait for each other.
+    let client = self::client(&fakes).await;
+    let mut held = client.download(&whole);
+    held.next().await.unwrap().unwrap();
+    let free = tokio::time::timeout(std::time::Duration::from_secs(5), client.download_to_vec(&whole));
+    assert!(free.await.unwrap().unwrap() == file);
+}
