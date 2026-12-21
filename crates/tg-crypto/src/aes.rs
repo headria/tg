@@ -74,13 +74,17 @@ pub fn ige_decrypt(data: &mut [u8], key: &[u8; 32], iv: &[u8; 32]) {
     }
 }
 
+/// How many blocks of keystream [`Ctr`] makes at once: AES-NI works on
+/// eight blocks in parallel.
+const BATCH: usize = 8;
+
 /// AES-256 in counter mode, as a stream: each call goes on where the last
 /// one stopped. The counter is the whole 16-byte block, big-endian.
 #[derive(Clone)]
 pub struct Ctr {
     cipher: Aes256,
-    counter: [u8; BLOCK],
-    keystream: [u8; BLOCK],
+    counter: u128,
+    keystream: [u8; BLOCK * BATCH],
     /// How much of `keystream` was used.
     used: usize,
 }
@@ -89,24 +93,39 @@ impl Ctr {
     pub fn new(key: &[u8; 32], iv: &[u8; 16]) -> Self {
         Self {
             cipher: Aes256::new(GenericArray::from_slice(key)),
-            counter: *iv,
-            keystream: [0; BLOCK],
-            used: BLOCK,
+            counter: u128::from_be_bytes(*iv),
+            keystream: [0; BLOCK * BATCH],
+            used: BLOCK * BATCH,
         }
     }
 
+    /// The next blocks of keystream, the counter's blocks encrypted.
+    fn refill(&mut self) {
+        let mut blocks = [GenericArray::default(); BATCH];
+        for block in &mut blocks {
+            block.copy_from_slice(&self.counter.to_be_bytes());
+            self.counter = self.counter.wrapping_add(1);
+        }
+        self.cipher.encrypt_blocks(&mut blocks);
+        for (out, block) in self.keystream.chunks_exact_mut(BLOCK).zip(&blocks) {
+            out.copy_from_slice(block);
+        }
+        self.used = 0;
+    }
+
     /// Encrypts or decrypts `data` in place: the two are the same.
-    pub fn apply(&mut self, data: &mut [u8]) {
-        for byte in data {
-            if self.used == BLOCK {
-                self.keystream = self.counter;
-                self.cipher
-                    .encrypt_block(GenericArray::from_mut_slice(&mut self.keystream));
-                self.counter = u128::from_be_bytes(self.counter).wrapping_add(1).to_be_bytes();
-                self.used = 0;
+    pub fn apply(&mut self, mut data: &mut [u8]) {
+        while !data.is_empty() {
+            if self.used == self.keystream.len() {
+                self.refill();
             }
-            *byte ^= self.keystream[self.used];
-            self.used += 1;
+            let take = data.len().min(self.keystream.len() - self.used);
+            let (now, rest) = data.split_at_mut(take);
+            for (byte, key) in now.iter_mut().zip(&self.keystream[self.used..]) {
+                *byte ^= key;
+            }
+            self.used += take;
+            data = rest;
         }
     }
 }
@@ -172,6 +191,33 @@ mod tests {
         assert_eq!(data, expected);
         Ctr::new(&key, &iv).apply(&mut data);
         assert_eq!(data, plain);
+    }
+
+    #[test]
+    fn a_long_stream_in_odd_pieces_matches_block_by_block() {
+        let (key, iv) = ([7u8; 32], [0xfe; 16]);
+        // The keystream made one block at a time, the counter wrapping.
+        let cipher = Aes256::new(GenericArray::from_slice(&key));
+        let mut expected = vec![0u8; 1000];
+        let mut counter = u128::from_be_bytes(iv);
+        for chunk in expected.chunks_mut(BLOCK) {
+            let mut block = GenericArray::from(counter.to_be_bytes());
+            cipher.encrypt_block(&mut block);
+            chunk.copy_from_slice(&block[..chunk.len()]);
+            counter = counter.wrapping_add(1);
+        }
+        let mut data = vec![0u8; 1000];
+        let mut ctr = Ctr::new(&key, &iv);
+        let mut rest = &mut data[..];
+        for size in [1, 127, 128, 129, 0, 300].into_iter().cycle() {
+            if rest.is_empty() {
+                break;
+            }
+            let (now, after) = rest.split_at_mut(size.min(rest.len()));
+            ctr.apply(now);
+            rest = after;
+        }
+        assert_eq!(data, expected);
     }
 
     #[test]
