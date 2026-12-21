@@ -158,6 +158,43 @@ impl From<ParseMode> for String {
     }
 }
 
+/// A new message, as the update it would come in (with id 0): for what
+/// takes an update, such as [`Scenes`](crate::scenes::Scenes).
+impl From<Message> for Update {
+    fn from(message: Message) -> Self {
+        let mut update = Update::new(0);
+        update.message = Some(Box::new(message));
+        update
+    }
+}
+
+impl From<&Message> for Update {
+    fn from(message: &Message) -> Self {
+        message.clone().into()
+    }
+}
+
+/// A button press, as the update it would come in (with id 0).
+impl From<CallbackQuery> for Update {
+    fn from(query: CallbackQuery) -> Self {
+        let mut update = Update::new(0);
+        update.callback_query = Some(Box::new(query));
+        update
+    }
+}
+
+impl From<&CallbackQuery> for Update {
+    fn from(query: &CallbackQuery) -> Self {
+        query.clone().into()
+    }
+}
+
+impl From<&Update> for Update {
+    fn from(update: &Update) -> Self {
+        update.clone()
+    }
+}
+
 impl Update {
     /// The message, edited message, channel post, business message or
     /// guest message that the update carries, if any.

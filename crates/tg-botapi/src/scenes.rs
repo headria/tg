@@ -32,7 +32,7 @@
 //!     .scenes(&scenes)
 //!     .on_update(filters::all(), move |ctx, update| {
 //!         let scenes = entering.clone();
-//!         async move { scenes.enter(&ctx, &update, "order").await }
+//!         async move { scenes.enter(&ctx, update, "order").await }
 //!     });
 //! ```
 //!
@@ -245,8 +245,9 @@ impl<S: Storage<SceneState>> Scenes<S> {
 
     /// Where the update's sender is in its chat, if in a wizard: its name
     /// and step.
-    pub async fn current(&self, update: &Update) -> Result<Option<(String, usize)>, BoxError> {
-        let Some(key) = ByChatAndUser(update).session_key() else {
+    pub async fn current(&self, update: impl Into<Update>) -> Result<Option<(String, usize)>, BoxError> {
+        let update = update.into();
+        let Some(key) = ByChatAndUser(&update).session_key() else {
             return Ok(None);
         };
         let session = self.sessions.get_by(key).await?;
@@ -254,8 +255,11 @@ impl<S: Storage<SceneState>> Scenes<S> {
     }
 
     /// Enters a wizard for the update's sender in its chat, leaving the one
-    /// they were in, and runs its first step with the update.
-    pub async fn enter(&self, ctx: &Context, update: &Update, wizard: &str) -> HandlerResult {
+    /// they were in, and runs its first step with the update: an
+    /// [`Update`], or a [`Message`](crate::types::Message) or
+    /// [`CallbackQuery`](crate::types::CallbackQuery) that a handler got.
+    pub async fn enter(&self, ctx: &Context, update: impl Into<Update>, wizard: &str) -> HandlerResult {
+        let update = &update.into();
         let key = ByChatAndUser(update).session_key().ok_or(NotInAChat)?;
         let mut session = self.sessions.get_by(key).await?;
         let left = self.leave_state(ctx, update, &session).await;
@@ -278,7 +282,8 @@ impl<S: Storage<SceneState>> Scenes<S> {
 
     /// Leaves the wizard that the update's sender is in, if any, running
     /// its [leave handler](Wizard::on_leave).
-    pub async fn leave(&self, ctx: &Context, update: &Update) -> HandlerResult {
+    pub async fn leave(&self, ctx: &Context, update: impl Into<Update>) -> HandlerResult {
+        let update = &update.into();
         let Some(key) = ByChatAndUser(update).session_key() else {
             return Ok(());
         };

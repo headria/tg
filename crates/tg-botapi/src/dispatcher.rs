@@ -516,14 +516,16 @@ impl Dispatcher {
     }
 
     /// Gives messages and button presses to the [wizards](crate::scenes)
-    /// that their senders are in, before every other handler; an update a
-    /// wizard took goes no further, even if its step failed.
+    /// that their senders are in, in group `i32::MIN + 1`: before every
+    /// other handler but those of group `i32::MIN`, where a command that
+    /// leaves a wizard goes. An update a wizard took goes no further, even
+    /// if its step failed.
     pub fn scenes<S: crate::session::Storage<crate::scenes::SceneState>>(
         mut self,
         scenes: &crate::scenes::Scenes<S>,
     ) -> Self {
         let scenes = scenes.clone();
-        let group = std::mem::replace(&mut self.group, i32::MIN);
+        let group = std::mem::replace(&mut self.group, i32::MIN + 1);
         self.kinds.insert("callback_query");
         self = self.add(
             "message",

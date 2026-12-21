@@ -116,10 +116,7 @@ fn dispatcher<S: Storage<SceneState>>(scenes: &Scenes<S>, log: &Log, errors: &Lo
         .scenes(scenes)
         .on_message(filters::command(&["signup"]), move |ctx, message| {
             let scenes = entering.clone();
-            async move {
-                let update: Update = serde_json::from_value(json!({"update_id": 0, "message": message})).unwrap();
-                scenes.enter(&ctx, &update, "signup").await
-            }
+            async move { scenes.enter(&ctx, message, "signup").await }
         })
         .on_message(filters::all(), move |_, message| {
             let log = others.clone();
@@ -373,4 +370,26 @@ async fn entering_fails_or_finds_nothing() {
     send(&dispatcher, &[text(3, "nowhere"), text(4, "free")]).await;
     assert_eq!(*log.lock().unwrap(), ["other: free"]);
     assert_eq!(errors.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_command_in_the_first_group_goes_before_wizards() {
+    let (log, errors): (Log, Log) = Default::default();
+    let scenes = Scenes::new(MemoryStorage::new()).wizard(signup(&log));
+    let leaving = scenes.clone();
+    let dispatcher = dispatcher(&scenes, &log, &errors).group(i32::MIN).on_message(
+        filters::command(&["cancel"]),
+        move |ctx, message| {
+            let scenes = leaving.clone();
+            async move {
+                scenes.leave(&ctx, &message).await?;
+                Err(tg_botapi::dispatcher::StopPropagation.into())
+            }
+        },
+    );
+    send(&dispatcher, &[text(1, "/signup"), text(2, "/cancel"), text(3, "free")]).await;
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["ask name (/signup)", "left with {}", "other: free"]
+    );
 }
