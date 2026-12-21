@@ -96,3 +96,55 @@ async fn a_temporary_key_is_made_bound_and_replaced() {
     assert_eq!(state.unknown_keys, 0);
     assert_eq!(state.bind_errors, Vec::<String>::new());
 }
+
+/// Each code request gets a hash of its own, as Telegram's do: if the
+/// request went out twice, the hash kept would be the first and the
+/// server's the second, and the code would be refused.
+#[tokio::test]
+async fn a_login_code_is_asked_for_once_over_http() {
+    use std::sync::{Arc, Mutex};
+    use tg_tl::{types, Cursor, Deserializable, Serializable};
+
+    let issued = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = issued.clone();
+    let dc = FakeDc::start(2, move |call| {
+        if call.is::<functions::auth::SendCode>() {
+            let mut issued = seen.lock().unwrap();
+            let hash = format!("hash-{}", issued.len() + 1);
+            issued.push(hash.clone());
+            let sent = enums::auth::SentCode::from(types::auth::SentCode {
+                r#type: types::auth::SentCodeTypeSms { length: 5 }.into(),
+                phone_code_hash: hash,
+                next_type: None,
+                timeout: None,
+            });
+            vec![Action::Result(sent.to_bytes())]
+        } else if call.is::<functions::auth::SignIn>() {
+            let request = functions::auth::SignIn::deserialize(&mut Cursor::new(&call.query)).unwrap();
+            let latest = seen.lock().unwrap().last().cloned();
+            if Some(&request.phone_code_hash) == latest.as_ref() && request.phone_code.as_deref() == Some("22222") {
+                vec![Action::Error(400, "PHONE_NUMBER_UNOCCUPIED")]
+            } else {
+                vec![Action::Error(400, "PHONE_CODE_INVALID")]
+            }
+        } else if call.is::<functions::help::GetNearestDc>() {
+            vec![Action::Result(nearest_dc(2))]
+        } else {
+            vec![Action::Error(400, "UNEXPECTED")]
+        }
+    })
+    .await;
+    let front = HttpFront::start(dc.address).await;
+    let client = Client::connect(http_config(&front, None), Default::default())
+        .await
+        .unwrap();
+    let token = client.request_login_code("9996621234").await.unwrap();
+    // Time for anything that would be sent again to be.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let signed = client.sign_in(&token, "22222").await;
+    assert!(
+        matches!(signed, Err(tg_client::SignInError::SignUpRequired(_))),
+        "{signed:?}"
+    );
+    assert_eq!(*issued.lock().unwrap(), ["hash-1"]);
+}
