@@ -29,9 +29,24 @@ pub trait SignInPrompt: Send {
     fn wrong(&mut self, why: &str) -> impl Future<Output = ()> + Send;
 }
 
-/// Asks at the terminal. What is typed shows, the password included.
-#[derive(Debug, Default)]
-pub struct Terminal;
+/// Asks at the terminal. What is typed shows, unless the password is
+/// [hidden](Self::hide_password), as Kurigram's `hide_password` option.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Terminal {
+    hide_password: bool,
+}
+
+impl Terminal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reads the password without showing it as it is typed.
+    pub fn hide_password(mut self) -> Self {
+        self.hide_password = true;
+        self
+    }
+}
 
 async fn ask(question: String) -> io::Result<String> {
     tokio::task::spawn_blocking(move || {
@@ -48,6 +63,13 @@ async fn ask(question: String) -> io::Result<String> {
     .unwrap_or_else(|panic| std::panic::resume_unwind(panic.into_panic()))
 }
 
+/// Asks with what is typed hidden, at the terminal the program runs in.
+async fn ask_hidden(question: String) -> io::Result<String> {
+    tokio::task::spawn_blocking(move || rpassword::prompt_password(question).map(|line| line.trim().to_owned()))
+        .await
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic.into_panic()))
+}
+
 impl SignInPrompt for Terminal {
     async fn phone_or_token(&mut self) -> io::Result<String> {
         ask("Phone number or bot token: ".into()).await
@@ -59,7 +81,12 @@ impl SignInPrompt for Terminal {
 
     async fn password(&mut self, hint: Option<&str>) -> io::Result<String> {
         let hint = hint.map(|hint| format!(" (hint: {hint})")).unwrap_or_default();
-        ask(format!("Two-step verification password{hint}: ")).await
+        let question = format!("Two-step verification password{hint}: ");
+        if self.hide_password {
+            ask_hidden(question).await
+        } else {
+            ask(question).await
+        }
     }
 
     async fn sign_up(&mut self, terms: Option<&TermsOfService>) -> io::Result<Option<(String, String)>> {
@@ -185,5 +212,11 @@ mod tests {
         for value in ["+15551234567", "15551234567", ":secret", "123456:", "12a4:secret", ""] {
             assert!(!is_bot_token(value), "{value}");
         }
+    }
+
+    #[test]
+    fn the_password_shows_unless_hidden() {
+        assert!(!Terminal::new().hide_password);
+        assert!(Terminal::default().hide_password().hide_password);
     }
 }
