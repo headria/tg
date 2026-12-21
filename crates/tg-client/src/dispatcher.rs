@@ -30,7 +30,7 @@
 //! concurrently, a few at a time; [`sequential`](Dispatcher::sequential)
 //! takes them one by one, in order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -295,6 +295,71 @@ pub enum Event {
 }
 
 impl Event {
+    /// The chat that the event is about, when there is one.
+    pub fn chat(&self) -> Option<PeerId> {
+        match self {
+            Self::NewMessage(message) | Self::EditedMessage(message) | Self::ScheduledMessage(message) => {
+                message.chat()
+            }
+            Self::DeletedMessages(deleted) => deleted.chat,
+            Self::CallbackQuery(query) => query.chat,
+            Self::JoinRequest(request) => Some(request.chat),
+            Self::Story(story) => Some(story.chat),
+            Self::DeletedStory(story) => Some(story.chat),
+            Self::ChatMember(update) => Some(update.chat),
+            Self::MessageReaction(reaction) => Some(reaction.chat),
+            Self::MessageReactionCount(count) => Some(count.chat),
+            Self::Poll(poll) => poll.chat,
+            Self::BusinessMessage(business) | Self::EditedBusinessMessage(business) => business.message.chat(),
+            Self::DeletedBusinessMessages(deleted) => Some(deleted.chat),
+            Self::ChatBoost(boost) => Some(boost.chat),
+            Self::EphemeralMessage(message) | Self::EditedEphemeralMessage(message) => message.chat,
+            Self::DeletedEphemeralMessages(deleted) => Some(deleted.chat),
+            Self::EphemeralCallbackQuery(query) => query.chat,
+            Self::BusinessCallbackQuery(query) => query.message.chat(),
+            Self::GuestQuery(query) => query.message.chat(),
+            Self::WidgetQuery(query) | Self::SharedWidgetQuery(query) => match &query.source {
+                WidgetSource::Message { chat, .. } => Some(*chat),
+                _ => None,
+            },
+            Self::StoppedGeneration(stopped) => Some(stopped.chat),
+            _ => None,
+        }
+    }
+
+    /// The user (or chat) that the event came from, when there is one.
+    pub fn user(&self) -> Option<PeerId> {
+        match self {
+            Self::NewMessage(message) | Self::EditedMessage(message) | Self::ScheduledMessage(message) => {
+                message.sender()
+            }
+            Self::CallbackQuery(query) => Some(query.user),
+            Self::InlineQuery(query) => Some(query.user),
+            Self::ChosenInlineResult(chosen) => Some(chosen.user),
+            Self::JoinRequest(request) => Some(request.user),
+            Self::PreCheckoutQuery(query) => Some(query.user),
+            Self::ShippingQuery(query) => Some(query.user),
+            Self::Story(story) => story.from,
+            Self::ChatMember(update) => Some(update.actor),
+            Self::BotStopped(stopped) => Some(stopped.user),
+            Self::UserStatus(status) => Some(status.user),
+            Self::MessageReaction(reaction) => Some(reaction.actor),
+            Self::PollAnswer(answer) => Some(answer.voter),
+            Self::BusinessConnection(connection) => Some(connection.user),
+            Self::BusinessMessage(business) | Self::EditedBusinessMessage(business) => business.message.sender(),
+            Self::ChatBoost(boost) => boost.user,
+            Self::PaidMediaPurchase(purchase) => Some(purchase.user),
+            Self::EphemeralMessage(message) | Self::EditedEphemeralMessage(message) => Some(message.from),
+            Self::EphemeralCallbackQuery(query) => Some(query.user),
+            Self::BusinessCallbackQuery(query) => Some(query.user),
+            Self::GuestQuery(query) => query.message.sender(),
+            Self::ManagedBot(bot) => Some(bot.owner),
+            Self::WidgetQuery(query) | Self::SharedWidgetQuery(query) => Some(query.user),
+            Self::StoppedGeneration(stopped) => Some(stopped.user),
+            _ => None,
+        }
+    }
+
     pub fn from_update(update: &enums::Update) -> Self {
         match update {
             enums::Update::NewMessage(update) => message_event(&update.message, false),
@@ -408,6 +473,7 @@ pub struct Dispatcher {
     table: Arc<Table>,
     group: i32,
     workers: usize,
+    by_chat: bool,
     on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
     on_start: Vec<Hook>,
     on_stop: Vec<Hook>,
@@ -470,6 +536,9 @@ impl DispatcherHandle {
 type Hook = Arc<dyn Fn(Context) -> BoxFuture + Send + Sync>;
 /// Something to run when a connection to a data centre opens or breaks.
 type ConnectionHook = Arc<dyn Fn(Context, i32) -> BoxFuture + Send + Sync>;
+/// The updates waiting for their chat's turn, by chat, for chats whose
+/// updates are being handled.
+type Lanes = Arc<std::sync::Mutex<HashMap<PeerId, VecDeque<(Update, Event, tokio::sync::OwnedSemaphorePermit)>>>>;
 
 impl Default for Dispatcher {
     fn default() -> Self {
@@ -517,6 +586,7 @@ impl Dispatcher {
             table: Arc::default(),
             group: 0,
             workers: 8,
+            by_chat: false,
             on_error: Arc::new(|error| eprintln!("tg-client: a handler failed: {error}")),
             on_start: Vec::new(),
             on_stop: Vec::new(),
@@ -587,6 +657,17 @@ impl Dispatcher {
     /// Handles updates one at a time, in the order they came.
     pub fn sequential(self) -> Self {
         self.workers(1)
+    }
+
+    /// Handles each chat's updates one at a time, in the order they came,
+    /// and different chats' at once, as many as the
+    /// [workers](Self::workers). Updates without a chat go by their
+    /// [user](Event::user), and those with neither by nothing. The workers
+    /// then count the updates taken in, waiting in their chat's turn or
+    /// handled.
+    pub fn in_order_by_chat(mut self) -> Self {
+        self.by_chat = true;
+        self
     }
 
     /// What to do with a handler's error, and with errors fetching updates.
@@ -998,6 +1079,7 @@ impl Dispatcher {
         });
         let groups = self.table.clone();
         let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
+        let lanes: Lanes = Arc::default();
         let mut shutdown = std::pin::pin!(shutdown);
         loop {
             let update = tokio::select! {
@@ -1008,17 +1090,50 @@ impl Dispatcher {
                 Ok(update) => update,
                 Err(error) => {
                     (self.on_error)(Box::new(error));
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
+                    tokio::select! {
+                        () = &mut shutdown => break,
+                        () = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                    }
                 }
             };
-            let permit = workers.clone().acquire_owned().await.expect("never closed");
-            let (groups, on_error, ctx) = (groups.clone(), self.on_error.clone(), ctx.clone());
             // With one worker, the next update waits here for the permit,
             // so they are handled in order.
+            let permit = workers.clone().acquire_owned().await.expect("never closed");
+            let event = Event::from_update(&update.update);
+            let (groups, on_error, ctx) = (groups.clone(), self.on_error.clone(), ctx.clone());
+            let lane = if self.by_chat {
+                event.chat().or_else(|| event.user())
+            } else {
+                None
+            };
+            let Some(lane) = lane else {
+                tokio::spawn(async move {
+                    dispatch_event(&groups, &on_error, &ctx, &update, &event).await;
+                    drop(permit);
+                });
+                continue;
+            };
+            {
+                let mut lanes = lanes.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(waiting) = lanes.get_mut(&lane) {
+                    // Its chat's task takes it after those before it.
+                    waiting.push_back((update, event, permit));
+                    continue;
+                }
+                lanes.insert(lane, VecDeque::new());
+            }
+            let lanes = lanes.clone();
             tokio::spawn(async move {
-                dispatch(&groups, &on_error, &ctx, &update).await;
-                drop(permit);
+                let mut next = Some((update, event, permit));
+                while let Some((update, event, permit)) = next {
+                    dispatch_event(&groups, &on_error, &ctx, &update, &event).await;
+                    drop(permit);
+                    let mut lanes = lanes.lock().unwrap_or_else(|e| e.into_inner());
+                    next = lanes.get_mut(&lane).and_then(VecDeque::pop_front);
+                    if next.is_none() {
+                        lanes.remove(&lane);
+                    }
+                }
             });
         }
         drop(watcher);
@@ -1043,7 +1158,16 @@ impl Drop for AbortOnDrop {
 }
 
 async fn dispatch(table: &Table, on_error: &Arc<dyn Fn(BoxError) + Send + Sync>, ctx: &Context, update: &Update) {
-    let event = Event::from_update(&update.update);
+    dispatch_event(table, on_error, ctx, update, &Event::from_update(&update.update)).await;
+}
+
+async fn dispatch_event(
+    table: &Table,
+    on_error: &Arc<dyn Fn(BoxError) + Send + Sync>,
+    ctx: &Context,
+    update: &Update,
+    event: &Event,
+) {
     // The handlers as they are now: they may change while these run.
     let groups: Vec<Vec<Matcher>> = table
         .groups
@@ -1053,7 +1177,7 @@ async fn dispatch(table: &Table, on_error: &Arc<dyn Fn(BoxError) + Send + Sync>,
         .map(|handlers| handlers.iter().map(|(_, matcher)| matcher.clone()).collect())
         .collect();
     for handlers in &groups {
-        let Some(run) = handlers.iter().find_map(|matcher| matcher(ctx, update, &event)) else {
+        let Some(run) = handlers.iter().find_map(|matcher| matcher(ctx, update, event)) else {
             continue;
         };
         match run.await {

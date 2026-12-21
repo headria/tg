@@ -812,3 +812,156 @@ async fn handlers_come_and_go_while_it_runs() {
     dispatcher.dispatch(&ctx, &incoming).await;
     assert_eq!(std::mem::take(&mut *log.lock().unwrap()), ["built in"]);
 }
+
+#[tokio::test]
+async fn each_chat_in_order_and_chats_at_once() {
+    let dc = FakeDc::start(2, |call| {
+        if call.is::<functions::users::GetUsers>() {
+            vec![Action::Result(vec![bot_user(ME, "Echo_Bot")].to_bytes())]
+        } else if call.is::<functions::updates::GetState>() {
+            vec![Action::Result(state())]
+        } else {
+            let updates = enums::Updates::from(types::Updates {
+                updates: vec![
+                    new_message(message(11, user_peer(5), "slow", from(5)), 11),
+                    new_message(message(12, user_peer(5), "a", from(5)), 12),
+                    types::UpdateEditMessage {
+                        message: message(11, user_peer(5), "b", from(5)),
+                        pts: 13,
+                        pts_count: 1,
+                    }
+                    .into(),
+                    new_message(message(13, chat_peer(77), "other chat", from(6)), 14),
+                ],
+                users: vec![fake_user(5, 55, "Ada", "ada"), fake_user(6, 66, "Bob", "bob")],
+                chats: vec![fake_group(77, "Friends", 3)],
+                date: 1_700_000_100,
+                seq: 0,
+            });
+            // No chat: it goes by its user, the one of chat 5.
+            let inline = types::UpdateBotInlineQuery {
+                query_id: 901,
+                user_id: 5,
+                query: "c".into(),
+                geo: None,
+                peer_type: None,
+                offset: String::new(),
+            };
+            vec![
+                Action::Push(updates.to_bytes()),
+                Action::Push(short(inline.into())),
+                Action::Result(nearest_dc(2)),
+            ]
+        }
+    })
+    .await;
+    let mut session = session(2, &[2]);
+    session.user_id = Some(ME);
+    session.bot = true;
+    let client = Client::connect(config(&[(2, &dc)]), session).await.unwrap();
+
+    let log: Log = Arc::default();
+    let (l1, l2, l3) = (log.clone(), log.clone(), log.clone());
+    let slow = |log: Log| {
+        move |_, message: Message| {
+            let log = log.clone();
+            async move {
+                if message.text() == "slow" {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+                push(&log, message.text());
+                Ok(())
+            }
+        }
+    };
+    let dispatcher = Dispatcher::new()
+        .workers(4)
+        .in_order_by_chat()
+        .on_message(filters::all(), slow(l1))
+        .on_edited_message(filters::all(), slow(l2))
+        .on_inline_query(filters::all(), move |_, query| {
+            let log = l3.clone();
+            async move {
+                push(&log, query.query);
+                Ok(())
+            }
+        });
+    let done = log.clone();
+    let running = tokio::spawn({
+        let client = client.clone();
+        async move {
+            dispatcher
+                .run_until(client, async move {
+                    while done.lock().unwrap().len() < 5 {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+        }
+    });
+    eventually("the state was fetched", || {
+        dc.calls().iter().any(|call| call.is::<functions::updates::GetState>())
+    })
+    .await;
+    client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), running)
+        .await
+        .expect("every update handled")
+        .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["other chat", "slow", "a", "b", "c"]);
+}
+
+#[test]
+fn events_say_their_chat_and_user() {
+    let event = |update: enums::Update| Event::from_update(&update);
+    let new = event(new_message(message(1, chat_peer(77), "hi", from(5)), 1));
+    assert_eq!(
+        (new.chat(), new.user()),
+        (Some(PeerId::Chat(77)), Some(PeerId::User(5)))
+    );
+    let post = event(new_message(message(1, channel_peer(300), "post", |_| {}), 1));
+    assert_eq!(
+        (post.chat(), post.user()),
+        (Some(PeerId::Channel(300)), Some(PeerId::Channel(300)))
+    );
+    let inline = event(
+        types::UpdateBotInlineQuery {
+            query_id: 1,
+            user_id: 5,
+            query: String::new(),
+            geo: None,
+            peer_type: None,
+            offset: String::new(),
+        }
+        .into(),
+    );
+    assert_eq!((inline.chat(), inline.user()), (None, Some(PeerId::User(5))));
+    let callback = event(
+        types::UpdateBotCallbackQuery {
+            query_id: 1,
+            user_id: 5,
+            peer: chat_peer(77),
+            msg_id: 3,
+            chat_instance: 0,
+            data: None,
+            game_short_name: None,
+        }
+        .into(),
+    );
+    assert_eq!(
+        (callback.chat(), callback.user()),
+        (Some(PeerId::Chat(77)), Some(PeerId::User(5)))
+    );
+    let deleted = event(
+        types::UpdateDeleteChannelMessages {
+            channel_id: 300,
+            messages: vec![1],
+            pts: 2,
+            pts_count: 1,
+        }
+        .into(),
+    );
+    assert_eq!((deleted.chat(), deleted.user()), (Some(PeerId::Channel(300)), None));
+    assert_eq!((Event::Other.chat(), Event::Other.user()), (None, None));
+}
