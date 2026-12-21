@@ -444,13 +444,22 @@ async fn uploads_say_how_far_they_are_and_can_be_stopped() {
     assert_eq!(calls, 1);
 
     // Stopped at once, a long upload sends no more than the parts on
-    // their way at the time.
-    let before = fakes.seen.lock().unwrap().parts.len();
+    // their way at the time. Those of the upload stopped before may still
+    // be coming: only the new file's parts count.
+    let files_before: std::collections::BTreeSet<i64> =
+        fakes.seen.lock().unwrap().parts.keys().map(|(id, _)| *id).collect();
     let stopped = client
         .upload_bytes_with_progress("long.bin", content(4 * MIB), |_, _| false)
         .await;
     assert!(matches!(stopped, Err(Error::Stopped)), "{stopped:?}");
-    let sent = fakes.seen.lock().unwrap().parts.len() - before;
+    let sent = fakes
+        .seen
+        .lock()
+        .unwrap()
+        .parts
+        .keys()
+        .filter(|(id, _)| !files_before.contains(id))
+        .count();
     assert!(sent <= 4, "{sent} of 8 parts sent");
 
     // An empty file is one part of nothing.
