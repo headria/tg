@@ -1,6 +1,7 @@
 //! The tools' account, backed by a signed-in client.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use tg_client::{CachedPeer, Client, InputMessage, Message, PeerId, PeerKind, UserStatus};
 use tg_tl::enums;
@@ -15,6 +16,8 @@ const WARM_UP: usize = 500;
 pub struct TelegramAccount {
     client: Client,
     warmed: AtomicBool,
+    /// The account's own id, once known.
+    me: OnceLock<i64>,
 }
 
 impl TelegramAccount {
@@ -22,6 +25,7 @@ impl TelegramAccount {
         Self {
             client,
             warmed: AtomicBool::new(false),
+            me: OnceLock::new(),
         }
     }
 
@@ -61,6 +65,14 @@ impl TelegramAccount {
         }
     }
 
+    /// Learns the account's own id, for telling its messages apart.
+    async fn know_me(&self) -> Result<(), String> {
+        if self.me.get().is_none() {
+            self.me().await?;
+        }
+        Ok(())
+    }
+
     fn name_of(&self, peer: PeerId) -> Option<String> {
         self.client.cached_peer(peer).map(|peer| peer.name)
     }
@@ -75,7 +87,9 @@ impl TelegramAccount {
             date: i64::from(message.date()),
             from_id: from.map(PeerId::bot_api_id),
             from_name: from.and_then(|from| self.name_of(from)),
-            outgoing: message.outgoing(),
+            // In Saved Messages the server doesn't mark the account's own
+            // messages as outgoing; who sent them says.
+            outgoing: message.outgoing() || from.is_some_and(|from| Some(from.bot_api_id()) == self.me.get().copied()),
             text: message.text().to_owned(),
             media: message.media().map(media_kind),
             reply_to: message.reply_to_message_id(),
@@ -127,7 +141,13 @@ fn status(status: &UserStatus) -> String {
 
 impl Account for TelegramAccount {
     async fn me(&self) -> Result<Person, String> {
-        match self.client.get_me().await.map_err(text)? {
+        let me = self.client.get_me().await.map_err(text)?;
+        let id = match &me {
+            enums::User::User(user) => user.id,
+            enums::User::Empty(user) => user.id,
+        };
+        let _ = self.me.set(id);
+        match me {
             enums::User::User(user) => Ok(Person {
                 id: user.id,
                 name: [user.first_name, user.last_name]
@@ -146,6 +166,7 @@ impl Account for TelegramAccount {
     }
 
     async fn chats(&self, limit: usize, archived: bool) -> Result<Vec<ChatSummary>, String> {
+        self.know_me().await?;
         let mut dialogs = self.client.dialogs().limit(limit);
         if archived {
             dialogs = dialogs.archived();
@@ -174,6 +195,7 @@ impl Account for TelegramAccount {
     }
 
     async fn messages(&self, chat: &str, limit: usize, before: Option<i32>) -> Result<Vec<Msg>, String> {
+        self.know_me().await?;
         let mut history = self.client.history(self.peer(chat).await?).limit(limit);
         if let Some(before) = before {
             history = history.offset_id(before);
@@ -182,6 +204,7 @@ impl Account for TelegramAccount {
     }
 
     async fn search(&self, chat: Option<&str>, query: &str, limit: usize) -> Result<Vec<Msg>, String> {
+        self.know_me().await?;
         let found = match chat {
             Some(chat) => self.client.search_messages(self.peer(chat).await?, query),
             None => self.client.search_global(query),
@@ -219,6 +242,7 @@ impl Account for TelegramAccount {
     }
 
     async fn send(&self, chat: &str, body: &str, reply_to: Option<i32>) -> Result<Msg, String> {
+        self.know_me().await?;
         let peer = self.peer(chat).await?;
         let mut message = InputMessage::text(body);
         if let Some(reply_to) = reply_to {
@@ -229,6 +253,7 @@ impl Account for TelegramAccount {
     }
 
     async fn edit(&self, chat: &str, message_id: i32, body: &str) -> Result<Msg, String> {
+        self.know_me().await?;
         let peer = self.peer(chat).await?;
         let edited = self
             .client
@@ -247,6 +272,7 @@ impl Account for TelegramAccount {
     }
 
     async fn forward(&self, from: &str, to: &str, message_ids: &[i32]) -> Result<Vec<Msg>, String> {
+        self.know_me().await?;
         let (from, to) = (self.peer(from).await?, self.peer(to).await?);
         let sent = self
             .client
