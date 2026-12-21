@@ -180,7 +180,10 @@ async fn client(dc: &FakeDc) -> Client {
         known(PeerId::User(ADA), PeerKind::User, 55),
         known(PeerId::Channel(NEWS), PeerKind::Broadcast, 66),
     ];
-    Client::connect(config(&[(2, dc)]), session).await.unwrap()
+    // Plain strings are read as Markdown, as Kurigram's `parse_mode` has them.
+    let mut config = config(&[(2, dc)]);
+    config.parse_mode = Some(tg_client::text::ParseMode::Markdown);
+    Client::connect(config, session).await.unwrap()
 }
 
 fn requests<R: RemoteCall + Deserializable + Identifiable>(dc: &FakeDc) -> Vec<R> {
@@ -210,7 +213,16 @@ async fn drafts_are_kept_listed_and_cleared() {
     message.no_webpage = true;
     client.save_draft(ada_id, message).await.unwrap();
     client.clear_draft(ada_id).await.unwrap();
+    client.save_draft(ada_id, "**bold** idea").await.unwrap();
     let saved = requests::<functions::messages::SaveDraft>(&dc);
+    let last = saved.last().unwrap();
+    assert_eq!(
+        (last.message.as_str(), &last.entities),
+        (
+            "bold idea",
+            &Some(vec![types::MessageEntityBold { offset: 0, length: 4 }.into()])
+        )
+    );
     assert_eq!(
         (&saved[0].peer, saved[0].message.as_str(), saved[0].no_webpage),
         (&ada(), "half a thought", true)

@@ -824,9 +824,9 @@ async fn an_inline_message_is_edited_where_it_lives() {
     .await;
     let mut session = session(2, &[2, 4]);
     session.user_id = Some(BOT);
-    let client = Client::connect(config(&[(2, &home), (4, &other)]), session)
-        .await
-        .unwrap();
+    let mut config = config(&[(2, &home), (4, &other)]);
+    config.parse_mode = Some(tg_client::text::ParseMode::Markdown);
+    let client = Client::connect(config, session).await.unwrap();
 
     let id: enums::InputBotInlineMessageID = types::InputBotInlineMessageID64 {
         dc_id: 4,
@@ -835,10 +835,7 @@ async fn an_inline_message_is_edited_where_it_lives() {
         access_hash: 34,
     }
     .into();
-    client
-        .edit_inline_message(&id, InputMessage::markdown("**edited**"))
-        .await
-        .unwrap();
+    client.edit_inline_message(&id, "**edited**").await.unwrap();
     // The first is refused there, until the account is signed in.
     let [_, edit] = &requests::<functions::messages::EditInlineBotMessage>(&other)[..] else {
         panic!("two edits on DC 4")

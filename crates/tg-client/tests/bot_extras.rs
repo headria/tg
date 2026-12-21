@@ -228,7 +228,10 @@ async fn client(dc: &FakeDc) -> Client {
         cached(PeerId::User(MANAGED), PeerKind::Bot, MANAGED * 7),
         cached(PeerId::Channel(GROUP), PeerKind::Megagroup, GROUP * 7),
     ];
-    Client::connect(config(&[(2, dc)]), session).await.unwrap()
+    // Plain strings are read as Markdown, as Kurigram's `parse_mode` has them.
+    let mut config = config(&[(2, dc)]);
+    config.parse_mode = Some(tg_client::text::ParseMode::Markdown);
+    Client::connect(config, session).await.unwrap()
 }
 
 fn requests<R: RemoteCall + Deserializable + Identifiable>(dc: &FakeDc) -> Vec<R> {
@@ -308,7 +311,7 @@ async fn ephemeral_messages_are_sent_edited_and_deleted() {
 
     // In the bot's own chat with the user.
     let private = client
-        .send_ephemeral_message(None, ada, "just you", EphemeralOptions::default())
+        .send_ephemeral_message(None, ada, "__just__ you", EphemeralOptions::default())
         .await
         .unwrap();
     assert_eq!((private.chat, private.text.as_str()), (None, "just you"));
@@ -324,7 +327,7 @@ async fn ephemeral_messages_are_sent_edited_and_deleted() {
         .is_err());
 
     let edited = client
-        .edit_ephemeral_message(Some(chat), ada, 11, "new text", true)
+        .edit_ephemeral_message(Some(chat), ada, 11, "**new** text", true)
         .await
         .unwrap();
     assert_eq!(
@@ -337,7 +340,10 @@ async fn ephemeral_messages_are_sent_edited_and_deleted() {
         (asked.peer.clone(), asked.receiver_id.clone(), asked.id),
         (Some(input_group()), input_user(ADA), 11)
     );
-    assert_eq!(asked.entities, Some(Vec::new()));
+    assert_eq!(
+        asked.entities,
+        Some(vec![types::MessageEntityBold { offset: 0, length: 3 }.into()])
+    );
     assert!(client
         .edit_ephemeral_message(None, ada, 11, "lost", false)
         .await

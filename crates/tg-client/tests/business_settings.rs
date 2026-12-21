@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use tg_client::{
-    AwayMessage, AwaySchedule, BusinessIntro, BusinessLocation, CachedPeer, Client, GreetingMessage, InputMessage,
-    PeerId, PeerKind, Recipients, WorkHours,
+    AwayMessage, AwaySchedule, BusinessIntro, BusinessLocation, CachedPeer, Client, GreetingMessage, PeerId, PeerKind,
+    Recipients, WorkHours,
 };
 use tg_tl::{enums, functions, types, Deserializable, Identifiable, RemoteCall, Serializable};
 
@@ -342,7 +342,10 @@ async fn client(dc: &FakeDc) -> Client {
     let mut session = session(2, &[2]);
     session.user_id = Some(ME);
     session.peers = [SHOP, ADA, BOT].map(|id| known(PeerId::User(id))).to_vec();
-    Client::connect(config(&[(2, dc)]), session).await.unwrap()
+    // Plain strings are read as Markdown, as Kurigram's `parse_mode` has them.
+    let mut config = config(&[(2, dc)]);
+    config.parse_mode = Some(tg_client::text::ParseMode::Markdown);
+    Client::connect(config, session).await.unwrap()
 }
 
 fn requests<R: RemoteCall + Deserializable + Identifiable>(dc: &FakeDc) -> Vec<R> {
@@ -669,7 +672,7 @@ async fn chat_links_and_connected_bots() {
     let client = client(&dc).await;
 
     let link = client
-        .create_business_chat_link(InputMessage::markdown("**Hi**, a table please"), Some("tables"))
+        .create_business_chat_link("**Hi**, a table please", Some("tables"))
         .await
         .unwrap();
     assert_eq!(link.link, "https://t.me/m/new");

@@ -32,6 +32,24 @@
 //!
 //! In both, a link to `tg://user?id=123` mentions that user by name.
 
+/// How to read a message's text for its formatting, for
+/// [`Config::parse_mode`](crate::Config::parse_mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseMode {
+    Html,
+    Markdown,
+}
+
+impl ParseMode {
+    /// The text and its entities.
+    pub fn parse(self, text: &str) -> (String, Vec<tg_tl::enums::MessageEntity>) {
+        match self {
+            ParseMode::Html => parse_html(text),
+            ParseMode::Markdown => parse_markdown(text),
+        }
+    }
+}
+
 use tg_tl::{enums, types};
 
 /// A string's length as Telegram counts it: in UTF-16 code units.

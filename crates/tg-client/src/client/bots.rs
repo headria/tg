@@ -487,7 +487,7 @@ impl Client {
         id: &enums::InputBotInlineMessageID,
         message: impl Into<InputMessage>,
     ) -> Result<(), Error> {
-        let message = message.into();
+        let message = self.with_defaults(message.into());
         let dc_id = match id {
             enums::InputBotInlineMessageID::InputBotInlineMessageID(id) => id.dc_id,
             enums::InputBotInlineMessageID::InputBotInlineMessageID64(id) => id.dc_id,

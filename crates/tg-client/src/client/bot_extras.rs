@@ -172,7 +172,7 @@ impl Client {
         message: impl Into<InputMessage>,
         options: EphemeralOptions,
     ) -> Result<EphemeralMessage, Error> {
-        let message = message.into();
+        let message = self.with_defaults(message.into());
         let request = functions::ephemeral::SendMessage {
             invert_media: message.invert_media,
             welcome: options.welcome,
@@ -202,7 +202,7 @@ impl Client {
         message: impl Into<InputMessage>,
         welcome: bool,
     ) -> Result<EphemeralMessage, Error> {
-        let message = message.into();
+        let message = self.with_defaults(message.into());
         let request = functions::ephemeral::EditMessage {
             invert_media: message.invert_media,
             welcome,

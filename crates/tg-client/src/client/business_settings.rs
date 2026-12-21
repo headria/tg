@@ -647,6 +647,7 @@ impl Client {
         message: InputMessage,
         title: Option<&str>,
     ) -> Result<enums::InputBusinessChatLink, Error> {
+        let message = self.with_defaults(message);
         Ok(types::InputBusinessChatLink {
             entities: self.input_entities(&message.entities).await?,
             message: message.text,

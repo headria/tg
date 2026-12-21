@@ -104,7 +104,7 @@ impl Client {
     /// Keeps a draft in a chat: the message's text, its entities and what
     /// it replies to. An empty message clears it.
     pub async fn save_draft(&self, chat: PeerId, message: impl Into<InputMessage>) -> Result<(), Error> {
-        let message = message.into();
+        let message = self.with_defaults(message.into());
         let request = functions::messages::SaveDraft {
             no_webpage: message.no_webpage,
             invert_media: message.invert_media,

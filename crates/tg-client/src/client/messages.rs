@@ -251,6 +251,10 @@ pub struct InputMessage {
     /// Suggested to a channel as a post, in its direct messages, rather than
     /// sent as a message.
     pub suggested_post: Option<super::SuggestedPost>,
+    /// Set for a message made from a `&str` or `String`, whose text is
+    /// formatted with [`Config::parse_mode`](crate::Config::parse_mode)
+    /// when sent. [`InputMessage::text`] is never formatted.
+    pub default_formatting: bool,
     /// A rich message, with Telegram's blocks (headings, lists, tables,
     /// photos and more), in place of the text. See [`InputMessage::rich_html`].
     pub rich: Option<enums::InputRichMessage>,
@@ -258,13 +262,19 @@ pub struct InputMessage {
 
 impl From<&str> for InputMessage {
     fn from(text: &str) -> Self {
-        Self::text(text)
+        Self {
+            default_formatting: true,
+            ..Self::text(text)
+        }
     }
 }
 
 impl From<String> for InputMessage {
     fn from(text: String) -> Self {
-        Self::text(text)
+        Self {
+            default_formatting: true,
+            ..Self::text(text)
+        }
     }
 }
 
@@ -751,7 +761,7 @@ impl Client {
     /// With [`media`](InputMessage::media) it is sent with `messages.sendMedia`,
     /// and the text is the caption. The message comes again as an update.
     pub async fn send_message(&self, chat: PeerId, message: impl Into<InputMessage>) -> Result<Message, Error> {
-        let message = message.into();
+        let message = self.with_defaults(message.into());
         let peer = self.input_peer(chat).await?;
         let entities = self.input_entities(&message.entities).await?;
         let random_id = random_id();
@@ -868,6 +878,20 @@ impl Client {
         Message::from(raw)
     }
 
+    /// A message with the client's defaults: a `&str` or `String`
+    /// formatted with [`Config::parse_mode`](crate::Config::parse_mode),
+    /// and without a link preview with
+    /// [`Config::no_webpage`](crate::Config::no_webpage).
+    pub(super) fn with_defaults(&self, mut message: InputMessage) -> InputMessage {
+        let config = &self.inner.config;
+        if let Some(mode) = config.parse_mode.filter(|_| message.default_formatting) {
+            (message.text, message.entities) = mode.parse(&message.text);
+            message.default_formatting = false;
+        }
+        message.no_webpage |= config.no_webpage;
+        message
+    }
+
     /// Mentions of users by name, which the server takes only with the
     /// user's access hash, from the peer cache.
     pub(super) async fn input_entities(
@@ -963,6 +987,7 @@ impl Client {
         let mut multi_media = Vec::with_capacity(messages.len());
         let mut random_ids = Vec::with_capacity(messages.len());
         for message in messages {
+            let message = self.with_defaults(message);
             let media = message
                 .media
                 .ok_or(Error::Unexpected("an album's message has no media"))?;
@@ -1024,6 +1049,7 @@ impl Client {
         message_id: i32,
         message: InputMessage,
     ) -> Result<Message, Error> {
+        let message = self.with_defaults(message);
         let request = functions::messages::EditMessage {
             no_webpage: message.no_webpage,
             invert_media: message.invert_media,

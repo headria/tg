@@ -852,3 +852,80 @@ async fn a_message_does_things_in_its_own_chat() {
     assert!(matches!(lost.reply_text(&client, "x").await, Err(Error::Unexpected(_))));
     assert!(matches!(lost.delete(&client, false).await, Err(Error::Unexpected(_))));
 }
+
+#[tokio::test]
+async fn plain_strings_take_the_client_s_parse_mode() {
+    let dc = dc().await;
+    let mut config = config(&[(2, &dc)]);
+    config.parse_mode = Some(tg_client::text::ParseMode::Html);
+    config.no_webpage = true;
+    let mut session = session(2, &[2]);
+    session.user_id = Some(ME);
+    let client = Client::connect(config, session).await.unwrap();
+    let me = PeerId::User(ME);
+    let bold = |offset, length| -> enums::MessageEntity { types::MessageEntityBold { offset, length }.into() };
+
+    let sent = client.send_message(me, "<b>hi</b> there").await.unwrap();
+    assert_eq!(sent.text(), "hi there");
+    let request = requests::<functions::messages::SendMessage>(&dc).pop().unwrap();
+    assert_eq!(
+        (request.message.as_str(), request.entities),
+        ("hi there", Some(vec![bold(0, 2)]))
+    );
+    assert!(request.no_webpage);
+
+    // Said to be plain, it stays as it is.
+    client
+        .send_message(me, InputMessage::text("<b>as is</b>"))
+        .await
+        .unwrap();
+    let request = requests::<functions::messages::SendMessage>(&dc).pop().unwrap();
+    assert_eq!((request.message.as_str(), request.entities), ("<b>as is</b>", None));
+    // As does a message formatted its own way.
+    client
+        .send_message(me, InputMessage::markdown("**own**"))
+        .await
+        .unwrap();
+    let request = requests::<functions::messages::SendMessage>(&dc).pop().unwrap();
+    assert_eq!(
+        (request.message.as_str(), request.entities),
+        ("own", Some(vec![bold(0, 3)]))
+    );
+
+    // Edits and bound replies too.
+    let edited = client.edit_message(me, 42, String::from("<b>now</b>")).await.unwrap();
+    assert_eq!(edited.text(), "now");
+    let request = requests::<functions::messages::EditMessage>(&dc).pop().unwrap();
+    assert_eq!(request.entities, Some(vec![bold(0, 3)]));
+    assert!(request.no_webpage);
+    sent.reply(&client, "<b>re</b>").await.unwrap();
+    let request = requests::<functions::messages::SendMessage>(&dc).pop().unwrap();
+    assert_eq!(request.message, "re");
+
+    // Without a parse mode, strings go as they are.
+    let plain = self::client(&dc).await;
+    plain.send_message(me, "<b>hi</b>").await.unwrap();
+    let request = requests::<functions::messages::SendMessage>(&dc).pop().unwrap();
+    assert_eq!((request.message.as_str(), request.no_webpage), ("<b>hi</b>", false));
+    assert!(InputMessage::from("x").default_formatting && !InputMessage::text("x").default_formatting);
+    assert_eq!(
+        tg_client::text::ParseMode::Markdown.parse("**a**"),
+        ("a".to_owned(), vec![bold(0, 1)])
+    );
+
+    // An album's captions.
+    let photo = |caption: &str| InputMessage {
+        default_formatting: true,
+        ..InputMessage::text(caption).media(types::InputMediaEmpty {})
+    };
+    client
+        .send_album(me, vec![photo("<b>one</b>"), photo("two")])
+        .await
+        .unwrap();
+    let request = requests::<functions::messages::SendMultiMedia>(&dc).pop().unwrap();
+    let enums::InputSingleMedia::InputSingleMedia(first) = &request.multi_media[0];
+    assert_eq!(
+        (first.message.as_str(), first.entities.clone()),
+        ("one", Some(vec![bold(0, 3)]))
+    );
+}

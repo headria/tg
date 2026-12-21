@@ -279,6 +279,13 @@ pub struct Config {
     /// Extra parameters for `initConnection`, as Kurigram's
     /// `init_connection_params`, such as `{"tz_offset": 3600}`.
     pub init_params: Option<enums::JSONValue>,
+    /// How a `&str` or `String` sent as a message is read for formatting,
+    /// as Kurigram's `parse_mode`; `None` sends it as it is. Messages made
+    /// with [`InputMessage::text`], `html` or `markdown` keep their own.
+    pub parse_mode: Option<crate::text::ParseMode>,
+    /// Sends every message without a link preview, as Kurigram's
+    /// `link_preview_options` with previews off.
+    pub no_webpage: bool,
     /// Asks the server to send no updates, as Kurigram's `no_updates`:
     /// each request goes inside `invokeWithoutUpdates`, and
     /// [`Client::next_update`] only has those in the answers to requests.
@@ -317,6 +324,8 @@ impl Config {
             request_timeout: None,
             max_concurrent_transmissions: None,
             init_params: None,
+            parse_mode: None,
+            no_webpage: false,
             no_updates: false,
         }
     }
@@ -391,6 +400,8 @@ impl fmt::Debug for Config {
             .field("request_timeout", &self.request_timeout)
             .field("max_concurrent_transmissions", &self.max_concurrent_transmissions)
             .field("init_params", &self.init_params)
+            .field("parse_mode", &self.parse_mode)
+            .field("no_webpage", &self.no_webpage)
             .field("no_updates", &self.no_updates)
             .finish_non_exhaustive()
     }
