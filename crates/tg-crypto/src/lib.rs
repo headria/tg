@@ -9,6 +9,7 @@ pub mod auth_key;
 pub mod dh;
 pub mod factorize;
 pub mod message;
+pub mod message_v1;
 pub mod rsa;
 pub mod secret_file;
 pub mod srp;

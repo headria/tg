@@ -19,7 +19,7 @@ pub enum Side {
 
 impl Side {
     /// The offset into the authorization key that this direction uses.
-    fn x(self) -> usize {
+    pub(crate) fn x(self) -> usize {
         match self {
             Side::Client => 0,
             Side::Server => 8,
