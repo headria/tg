@@ -1127,8 +1127,10 @@ impl Client {
             keying,
             inner.config.ping_interval,
             inner.init_prefix.clone(),
-            inner.updates_tx.clone(),
-            inner.connections.clone(),
+            sender::Outlets {
+                updates: inner.updates_tx.clone(),
+                connections: inner.connections.clone(),
+            },
         ))
     }
 }

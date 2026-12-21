@@ -70,6 +70,12 @@ pub enum ConnectionEvent {
     Disconnected { dc_id: i32 },
 }
 
+/// Where a connection's task sends what it hears that isn't an answer.
+pub(crate) struct Outlets {
+    pub updates: mpsc::Sender<RawUpdate>,
+    pub connections: broadcast::Sender<ConnectionEvent>,
+}
+
 struct Request {
     body: Vec<u8>,
     /// Whether the request is an API call, which the server only takes on a
@@ -269,9 +275,9 @@ pub(crate) fn spawn(
     keying: Keying,
     ping_interval: Duration,
     init_prefix: Arc<[u8]>,
-    updates: mpsc::Sender<RawUpdate>,
-    connections: broadcast::Sender<ConnectionEvent>,
+    outlets: Outlets,
 ) -> SenderHandle {
+    let Outlets { updates, connections } = outlets;
     let (requests_tx, requests) = mpsc::unbounded_channel();
     let (mtp, temp) = match keying {
         Keying::Permanent(mtp) => (*mtp, None),
