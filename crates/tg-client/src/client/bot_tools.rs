@@ -693,7 +693,7 @@ impl Client {
         let request = functions::messages::RequestChatJoinWebView {
             query_id,
             theme_params: theme_params.map(json),
-            platform: "android".to_owned(),
+            platform: self.platform(),
         };
         Ok(WebApp::from_raw(self.invoke(&request).await?))
     }

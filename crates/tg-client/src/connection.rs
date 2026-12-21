@@ -49,6 +49,8 @@ pub(crate) struct Connector {
     pub obfuscate: bool,
     pub proxy: Option<Proxy>,
     pub test_mode: bool,
+    /// Whether the built-in addresses used are IPv6 ones.
+    pub ipv6: bool,
     pub connect_timeout: Duration,
     /// Addresses to use in place of the built-in ones.
     pub addresses: Arc<HashMap<i32, SocketAddr>>,
@@ -62,6 +64,7 @@ impl Connector {
         obfuscate: bool,
         proxy: Option<Proxy>,
         test_mode: bool,
+        ipv6: bool,
         connect_timeout: Duration,
         addresses: HashMap<i32, SocketAddr>,
     ) -> Result<Self, Error> {
@@ -90,6 +93,7 @@ impl Connector {
             obfuscate,
             proxy,
             test_mode,
+            ipv6,
             connect_timeout,
             addresses: Arc::new(addresses),
             #[cfg(feature = "http")]
@@ -149,7 +153,7 @@ impl Connector {
         let transport = self.transport(dc_id);
         let address = match self.addresses.get(&dc_id).copied().or(address) {
             Some(address) => address,
-            None => dc::tcp_address(dc_id, self.test_mode).ok_or(Error::UnknownDc(dc_id))?,
+            None => dc::tcp_address(dc_id, self.test_mode, self.ipv6).ok_or(Error::UnknownDc(dc_id))?,
         };
         let stream = match &self.proxy {
             Some(proxy) => timeout(self.connect_timeout, proxy.connect(address))

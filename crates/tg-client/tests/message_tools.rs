@@ -298,6 +298,10 @@ fn known(id: PeerId, kind: PeerKind) -> CachedPeer {
 }
 
 async fn client(dc: &FakeDc) -> Client {
+    client_with(config(&[(2, dc)])).await
+}
+
+async fn client_with(config: tg_client::Config) -> Client {
     let mut session = session(2, &[2]);
     session.user_id = Some(ME);
     session.peers = vec![
@@ -306,7 +310,7 @@ async fn client(dc: &FakeDc) -> Client {
         known(PeerId::User(ADA), PeerKind::User),
         known(PeerId::User(BOT), PeerKind::Bot),
     ];
-    Client::connect(config(&[(2, dc)]), session).await.unwrap()
+    Client::connect(config, session).await.unwrap()
 }
 
 fn requests<R: RemoteCall + Deserializable + Identifiable>(dc: &FakeDc) -> Vec<R> {
@@ -564,5 +568,37 @@ async fn the_admin_log_is_read_page_by_page() {
     assert!(
         client.admin_log(PeerId::User(ADA)).next().await.is_err(),
         "only for channels"
+    );
+}
+
+#[tokio::test]
+async fn web_apps_open_for_the_configured_platform() {
+    let dc = fake().await;
+    let mut config = config(&[(2, &dc)]);
+    config.platform = "tdesktop".into();
+    let client = client_with(config).await;
+    let (bot, ada) = (PeerId::User(BOT), PeerId::User(ADA));
+    client.web_app(bot, ada, WebAppOptions::default()).await.unwrap();
+    client.simple_web_app(bot, WebAppOptions::default()).await.unwrap();
+    client.main_web_app(bot, ada, WebAppOptions::default()).await.unwrap();
+    client
+        .named_web_app(bot, "shop", ada, false, WebAppOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        requests::<functions::messages::RequestWebView>(&dc)[0].platform,
+        "tdesktop"
+    );
+    assert_eq!(
+        requests::<functions::messages::RequestSimpleWebView>(&dc)[0].platform,
+        "tdesktop"
+    );
+    assert_eq!(
+        requests::<functions::messages::RequestMainWebView>(&dc)[0].platform,
+        "tdesktop"
+    );
+    assert_eq!(
+        requests::<functions::messages::RequestAppWebView>(&dc)[0].platform,
+        "tdesktop"
     );
 }

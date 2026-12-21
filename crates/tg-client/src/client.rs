@@ -227,6 +227,10 @@ pub struct Config {
     /// A request that the server asks to make again after a wait no longer
     /// than this is made again after the wait. Longer waits are returned as errors.
     pub flood_sleep_threshold: Duration,
+    /// Whether to connect to Telegram's data centres over IPv6, at their
+    /// built-in IPv6 addresses. [`dc_addresses`](Self::dc_addresses) still
+    /// come first.
+    pub ipv6: bool,
     /// How long a connection may take to open, and each step of the key exchange.
     pub connect_timeout: Duration,
     /// How often a TCP connection is checked with a ping. A connection
@@ -288,6 +292,10 @@ pub struct Config {
     /// Sends every message without a link preview, as Kurigram's
     /// `link_preview_options` with previews off.
     pub no_webpage: bool,
+    /// The platform that bots' web apps are opened for, as Kurigram's
+    /// `client_platform`: `android` (the default), `ios`, `tdesktop`,
+    /// `macos`, `web` and so on. Web apps may change how they look by it.
+    pub platform: String,
     /// Asks the server to send no updates, as Kurigram's `no_updates`:
     /// each request goes inside `invokeWithoutUpdates`, and
     /// [`Client::next_update`] only has those in the answers to requests.
@@ -312,6 +320,7 @@ impl Config {
             obfuscate: false,
             proxy: None,
             flood_sleep_threshold: Duration::from_secs(10),
+            ipv6: false,
             connect_timeout: Duration::from_secs(15),
             ping_interval: Duration::from_secs(60),
             dc_addresses: HashMap::new(),
@@ -328,6 +337,7 @@ impl Config {
             init_params: None,
             parse_mode: None,
             no_webpage: false,
+            platform: "android".to_owned(),
             no_updates: false,
         }
     }
@@ -391,6 +401,7 @@ impl fmt::Debug for Config {
             .field("obfuscate", &self.obfuscate)
             .field("proxy", &self.proxy)
             .field("flood_sleep_threshold", &self.flood_sleep_threshold)
+            .field("ipv6", &self.ipv6)
             .field("connect_timeout", &self.connect_timeout)
             .field("ping_interval", &self.ping_interval)
             .field("dc_addresses", &self.dc_addresses)
@@ -404,6 +415,7 @@ impl fmt::Debug for Config {
             .field("init_params", &self.init_params)
             .field("parse_mode", &self.parse_mode)
             .field("no_webpage", &self.no_webpage)
+            .field("platform", &self.platform)
             .field("no_updates", &self.no_updates)
             .finish_non_exhaustive()
     }
@@ -419,6 +431,8 @@ pub struct Client {
     inner: Arc<Inner>,
     /// The business connection that this clone's requests go through.
     business: Option<Arc<business::Target>>,
+    /// The takeout session that this clone's requests go through.
+    takeout: Option<i64>,
 }
 
 struct Inner {
@@ -490,6 +504,7 @@ impl Client {
             config.obfuscate,
             config.proxy.clone(),
             config.test_mode,
+            config.ipv6,
             config.connect_timeout,
             config.dc_addresses.clone(),
         )?;
@@ -532,6 +547,7 @@ impl Client {
                 transfers,
             }),
             business: None,
+            takeout: None,
         };
         client.sender().await?;
         Ok(client)
@@ -558,7 +574,11 @@ impl Client {
                 loop {
                     sleep(interval).await;
                     let Some(inner) = weak.upgrade() else { break };
-                    let client = Client { inner, business: None };
+                    let client = Client {
+                        inner,
+                        business: None,
+                        takeout: None,
+                    };
                     if let Err(error) = client.save_if_changed().await {
                         eprintln!("tg-client: {error}");
                     }
@@ -618,6 +638,16 @@ impl Client {
     /// [`invoke`](Self::invoke) for a request that is already serialized.
     /// Returns the serialized result.
     pub async fn invoke_serialized(&self, body: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let body = match self.takeout {
+            Some(id) => {
+                let mut wrapped = Vec::with_capacity(12 + body.len());
+                functions::InvokeWithTakeout::<functions::help::GetConfig>::CONSTRUCTOR_ID.serialize(&mut wrapped);
+                id.serialize(&mut wrapped);
+                wrapped.extend_from_slice(&body);
+                wrapped
+            }
+            None => body,
+        };
         match &self.business {
             // Boxed: the business path comes back here to sign in on its data centre.
             Some(target) => Box::pin(self.invoke_for_business(target, body)).await,
@@ -1152,6 +1182,11 @@ impl Client {
         state.session.dc_id = Some(to);
         state.sender = Some(sender);
         Ok(())
+    }
+
+    /// The platform that web apps are opened for.
+    pub(crate) fn platform(&self) -> String {
+        self.inner.config.platform.clone()
     }
 
     /// Whether downloads may ask for files from a CDN.

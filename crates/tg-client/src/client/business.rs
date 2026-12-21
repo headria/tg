@@ -45,6 +45,7 @@ impl Client {
                 id: connection.id.clone(),
                 dc_id: connection.dc_id,
             })),
+            takeout: self.takeout,
         }
     }
 
@@ -98,6 +99,7 @@ impl Client {
         Client {
             inner: self.inner.clone(),
             business: None,
+            takeout: self.takeout,
         }
     }
 

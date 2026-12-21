@@ -341,3 +341,33 @@ async fn stories_birthdays_photos_and_phones() {
         ("+4915112345", "hash1", "12345")
     );
 }
+
+#[tokio::test]
+async fn a_takeout_client_runs_every_request_in_the_session() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let takeout = client.start_takeout(TakeoutScope::default()).await.unwrap();
+
+    let exporting = takeout.client();
+    exporting.get_me().await.unwrap();
+    // Its clones keep the session.
+    exporting.clone().get_me().await.unwrap();
+    takeout.finish(false).await.unwrap();
+    let get_me = functions::InvokeWithTakeout {
+        takeout_id: TAKEOUT,
+        query: get_users(),
+    }
+    .to_bytes();
+    assert_eq!(
+        wrapped(&dc),
+        [
+            get_me.clone(),
+            get_me,
+            functions::InvokeWithTakeout {
+                takeout_id: TAKEOUT,
+                query: functions::account::FinishTakeoutSession { success: false }
+            }
+            .to_bytes(),
+        ]
+    );
+}

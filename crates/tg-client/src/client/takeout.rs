@@ -47,6 +47,17 @@ impl Takeout {
         self.client.invoke_wrapped(prefix, request).await
     }
 
+    /// A client whose every request goes through the takeout session, as
+    /// with Kurigram's `takeout` option: its methods (listing dialogs,
+    /// reading history, contacts and so on) export at the pace allowed for
+    /// exports. Cloning is cheap; it shares the client's connections.
+    pub fn client(&self) -> Client {
+        Client {
+            takeout: Some(self.id),
+            ..self.client.clone()
+        }
+    }
+
     /// Ends the session; `success` when the export went through.
     pub async fn finish(self, success: bool) -> Result<(), Error> {
         self.invoke(&functions::account::FinishTakeoutSession { success })
@@ -83,7 +94,10 @@ impl Client {
         };
         let enums::account::Takeout::Takeout(takeout) = self.invoke(&request).await?;
         Ok(Takeout {
-            client: self.clone(),
+            client: Client {
+                takeout: None,
+                ..self.clone()
+            },
             id: takeout.id,
         })
     }

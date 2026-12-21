@@ -14,9 +14,6 @@ use crate::Error;
 /// How many admin log events one request lists at most.
 const BATCH: usize = 100;
 
-/// The platform that web apps are asked for, which decides how they look.
-const PLATFORM: &str = "android";
-
 /// A post's or message's comments: the message that starts them in the
 /// discussion group, and how far they are read.
 #[derive(Debug, Clone, PartialEq)]
@@ -389,7 +386,7 @@ impl Client {
             url: options.url,
             start_param: options.start_param,
             theme_params: theme(options.theme_params),
-            platform: PLATFORM.to_owned(),
+            platform: self.platform(),
             reply_to: None,
             send_as: None,
         };
@@ -408,7 +405,7 @@ impl Client {
             url: options.url,
             start_param: options.start_param,
             theme_params: theme(options.theme_params),
-            platform: PLATFORM.to_owned(),
+            platform: self.platform(),
         };
         Ok(WebApp::from_raw(self.invoke(&request).await?))
     }
@@ -422,7 +419,7 @@ impl Client {
             bot: self.input_user(bot).await?,
             start_param: options.start_param,
             theme_params: theme(options.theme_params),
-            platform: PLATFORM.to_owned(),
+            platform: self.platform(),
         };
         Ok(WebApp::from_raw(self.invoke(&request).await?))
     }
@@ -449,7 +446,7 @@ impl Client {
             .into(),
             start_param: options.start_param,
             theme_params: theme(options.theme_params),
-            platform: PLATFORM.to_owned(),
+            platform: self.platform(),
         };
         Ok(WebApp::from_raw(self.invoke(&request).await?))
     }
