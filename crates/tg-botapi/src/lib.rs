@@ -37,11 +37,13 @@
 //! Bot tokens never appear in errors or in debug output.
 
 mod bot;
+pub mod chat_action;
 pub mod commands;
 pub mod conversation;
 mod defaults;
 pub mod dispatcher;
 mod error;
+pub mod fmt;
 pub mod format;
 pub mod hydrate;
 pub mod i18n;

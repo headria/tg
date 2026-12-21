@@ -414,3 +414,34 @@ async fn a_download_cut_short_leaves_no_file() {
     assert!(bot.download_to("documents/file.bin", &to).await.is_err());
     assert!(!to.exists());
 }
+
+#[tokio::test]
+async fn formatted_text_is_sent_with_its_entities() {
+    use tg_botapi::fmt::{bold, link, Text};
+    let api = FakeApi::start(|_| ok(message(10, 7, "Hi"))).await;
+    let bot = api.bot();
+    bot.send_text(7, Text::from("Hi ") + bold("there") + " " + link("docs", "https://x.y"))
+        .await
+        .unwrap();
+    let sent = api.last().json();
+    assert_eq!(sent["text"], "Hi there docs");
+    assert_eq!(sent["parse_mode"], serde_json::Value::Null);
+    assert_eq!(
+        sent["entities"],
+        json!([
+            {"type": "bold", "offset": 3, "length": 5},
+            {"type": "text_link", "offset": 9, "length": 4, "url": "https://x.y"},
+        ])
+    );
+    // Plain, with a default parse mode: the text is not read as HTML.
+    let bot = tg_botapi::Bot::builder(TOKEN)
+        .api_url(api.url())
+        .parse_mode(ParseMode::Html)
+        .build();
+    bot.send_text(7, "1 < 2").await.unwrap();
+    let sent = api.last().json();
+    assert_eq!(
+        (&sent["entities"], &sent["parse_mode"]),
+        (&json!([]), &serde_json::Value::Null)
+    );
+}

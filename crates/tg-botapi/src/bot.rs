@@ -431,7 +431,7 @@ fn form(value: &Value, files: &[File]) -> reqwest::multipart::Form {
 /// first, by the methods named after them.
 #[must_use = "a request does nothing until it is awaited"]
 pub struct Request<M> {
-    bot: Bot,
+    pub(crate) bot: Bot,
     pub(crate) method: M,
 }
 
