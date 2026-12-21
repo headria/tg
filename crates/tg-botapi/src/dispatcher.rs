@@ -42,6 +42,7 @@ use std::time::Duration;
 use crate::conversation::Conversations;
 use crate::members::ChatMembers;
 use crate::menu::Menus;
+use crate::ratelimit::RateLimiter;
 use crate::session::Storage;
 use crate::types::*;
 use crate::webhook::WebhookConfig;
@@ -142,6 +143,8 @@ struct Table {
     /// Each runs on every update it matches, whatever the handlers do,
     /// as [chat members](crate::members) are recorded.
     watchers: Vec<Matcher>,
+    /// Keeps the updates of those who send too much from the groups.
+    limiter: Option<RateLimiter>,
     groups: BTreeMap<i32, Vec<Matcher>>,
 }
 
@@ -256,6 +259,14 @@ impl Dispatcher {
         self.table
             .watchers
             .push(Arc::new(move |ctx, update| members.watch(ctx, update)));
+        self
+    }
+
+    /// Drops the updates of those who send more than a
+    /// [`RateLimiter`] allows, before any group sees them. See
+    /// [`ratelimit`](crate::ratelimit).
+    pub fn rate_limit(mut self, limiter: RateLimiter) -> Self {
+        self.table.limiter = Some(limiter);
         self
     }
 
@@ -669,6 +680,17 @@ async fn dispatch(table: &Table, on_error: &Arc<dyn Fn(BoxError) + Send + Sync>,
     for run in table.watchers.iter().filter_map(|watcher| watcher(ctx, update)) {
         if let Err(error) = run.await {
             on_error(error);
+        }
+    }
+    if let Some(limiter) = &table.limiter {
+        if let Err(exceeded) = limiter.admit(ctx, update) {
+            if let Some(Err(error)) = match exceeded {
+                Some(run) => Some(run.await),
+                None => None,
+            } {
+                on_error(error);
+            }
+            return;
         }
     }
     for handlers in table.groups.values() {
