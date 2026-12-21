@@ -1186,7 +1186,9 @@ impl Client {
                 }
                 _ => self.invoke(&functions::messages::GetMessages { id }).await?,
             };
-            for message in messages_of(messages) {
+            let messages = messages_of(messages);
+            self.remember_messages(&messages);
+            for message in messages {
                 found.insert(message.id(), message);
             }
         }
@@ -1629,6 +1631,7 @@ impl MessageIter {
             _ => None,
         };
         let messages = messages_of(answer);
+        self.client.remember_messages(&messages);
         // A page that doesn't move on would come again forever.
         let stuck = messages.last().is_some_and(|last| last.id() == self.offset_id);
         self.done = whole || messages.len() < limit || stuck;

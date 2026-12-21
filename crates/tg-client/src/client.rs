@@ -62,6 +62,7 @@ pub use message_more::{
 };
 mod account_more;
 mod bound;
+mod message_cache;
 mod messages;
 mod music;
 mod notifications;
@@ -292,6 +293,10 @@ pub struct Config {
     /// Sends every message without a link preview, as Kurigram's
     /// `link_preview_options` with previews off.
     pub no_webpage: bool,
+    /// How many messages the client keeps as it last saw them, as
+    /// Kurigram's `max_message_cache_size` (1000 by default; 0 keeps
+    /// none): see [`Client::cached_message`] and [`Client::replied_message`].
+    pub message_cache_size: usize,
     /// The platform that bots' web apps are opened for, as Kurigram's
     /// `client_platform`: `android` (the default), `ios`, `tdesktop`,
     /// `macos`, `web` and so on. Web apps may change how they look by it.
@@ -337,6 +342,7 @@ impl Config {
             init_params: None,
             parse_mode: None,
             no_webpage: false,
+            message_cache_size: 1000,
             platform: "android".to_owned(),
             no_updates: false,
         }
@@ -415,6 +421,7 @@ impl fmt::Debug for Config {
             .field("init_params", &self.init_params)
             .field("parse_mode", &self.parse_mode)
             .field("no_webpage", &self.no_webpage)
+            .field("message_cache_size", &self.message_cache_size)
             .field("platform", &self.platform)
             .field("no_updates", &self.no_updates)
             .finish_non_exhaustive()
@@ -463,6 +470,8 @@ struct Inner {
     business_dcs: std::sync::Mutex<HashMap<String, i32>>,
     /// Turns for file transfers, with [`Config::max_concurrent_transmissions`].
     transfers: Option<Arc<tokio::sync::Semaphore>>,
+    /// The messages seen last.
+    messages: std::sync::Mutex<message_cache::MessageCache>,
 }
 
 /// What it takes to connect to a CDN data centre.
@@ -515,6 +524,7 @@ impl Client {
         for peer in std::mem::take(&mut session.peers) {
             peers.insert(peer);
         }
+        let message_cache_size = config.message_cache_size;
         let transfers = config
             .max_concurrent_transmissions
             .map(|limit| Arc::new(tokio::sync::Semaphore::new(limit.max(1))));
@@ -545,6 +555,7 @@ impl Client {
                 cdn: Mutex::new(Cdn::default()),
                 business_dcs: std::sync::Mutex::new(HashMap::new()),
                 transfers,
+                messages: std::sync::Mutex::new(message_cache::MessageCache::new(message_cache_size)),
             }),
             business: None,
             takeout: None,
@@ -745,6 +756,11 @@ impl Client {
                 updates.mbox.recover(&recovery);
             }
             if let Some(update) = updates.mbox.pop() {
+                self.inner
+                    .messages
+                    .lock()
+                    .expect("never poisoned")
+                    .take_from(std::slice::from_ref(&update.update));
                 let mut peers = self.peers();
                 peers.extend_from(&*update.users);
                 peers.extend_from(&*update.chats);
@@ -856,6 +872,13 @@ impl Client {
         .contains(&id);
         if is_updates {
             if let Ok(updates) = enums::Updates::from_bytes(result) {
+                if self.business.is_none() {
+                    self.inner
+                        .messages
+                        .lock()
+                        .expect("never poisoned")
+                        .take_from(message_cache::updates_in(&updates));
+                }
                 let _ = self.inner.updates_tx.try_send(RawUpdate::Updates(Box::new(updates)));
             }
         }
