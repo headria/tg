@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::types::*;
+use crate::webhook::WebhookConfig;
 use crate::{Bot, Error};
 
 pub mod filters;
@@ -295,63 +296,12 @@ impl Dispatcher {
     /// # }
     /// ```
     pub async fn run_until(self, bot: Bot, shutdown: impl Future<Output = ()>) -> Result<(), Error> {
-        let me = bot.get_me().await?;
-        let ctx = Context {
-            bot: bot.clone(),
-            me: Arc::new(me),
-        };
         let mut poller = bot.poller().allowed_updates(self.allowed_updates());
+        let ctx = context(&bot).await?;
         if self.drop_pending {
             poller.drop_pending().await?;
         }
-        run_hooks(&self.start_hooks, &self.on_error, &ctx).await;
-        let groups = Arc::new(self.groups);
-        let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
-        let lanes: Lanes = Arc::default();
-        let by_chat = self.by_chat;
-        let handle = |update: Update| {
-            let (groups, workers, on_error, ctx, lanes) = (
-                groups.clone(),
-                workers.clone(),
-                self.on_error.clone(),
-                ctx.clone(),
-                lanes.clone(),
-            );
-            async move {
-                // With one worker, the next update waits here for the
-                // permit, so they are handled in order.
-                let permit = workers.acquire_owned().await.expect("never closed");
-                let lane = by_chat.then(|| update.chat().map(|chat| chat.id).or(update.from().map(|user| user.id)));
-                let Some(Some(lane)) = lane else {
-                    tokio::spawn(async move {
-                        dispatch(&groups, &on_error, &ctx, &update).await;
-                        drop(permit);
-                    });
-                    return;
-                };
-                {
-                    let mut lanes = lanes.lock().unwrap();
-                    if let Some(waiting) = lanes.get_mut(&lane) {
-                        // Its chat's task takes it after those before it.
-                        waiting.push_back((update, permit));
-                        return;
-                    }
-                    lanes.insert(lane, VecDeque::new());
-                }
-                tokio::spawn(async move {
-                    let mut next = Some((update, permit));
-                    while let Some((update, permit)) = next {
-                        dispatch(&groups, &on_error, &ctx, &update).await;
-                        drop(permit);
-                        let mut lanes = lanes.lock().unwrap();
-                        next = lanes.get_mut(&lane).and_then(VecDeque::pop_front);
-                        if next.is_none() {
-                            lanes.remove(&lane);
-                        }
-                    }
-                });
-            }
-        };
+        let (intake, on_error, stop_hooks) = self.start(&ctx).await;
         tokio::pin!(shutdown);
         loop {
             // A request cut short loses nothing: updates are only handed
@@ -362,9 +312,9 @@ impl Dispatcher {
                 update = poller.next() => update,
             };
             match update {
-                Ok(update) => handle(update).await,
+                Ok(update) => intake.take(update).await,
                 Err(error) => {
-                    (self.on_error)(Box::new(error));
+                    on_error(Box::new(error));
                     tokio::select! {
                         biased;
                         () = &mut shutdown => break,
@@ -374,15 +324,169 @@ impl Dispatcher {
             }
         }
         for update in poller.take_fetched() {
-            handle(update).await;
+            intake.take(update).await;
         }
-        let all = u32::try_from(self.workers).unwrap_or(u32::MAX);
-        drop(workers.acquire_many(all).await.expect("never closed"));
+        intake.finish().await;
         if let Err(error) = poller.confirm().await {
-            (self.on_error)(Box::new(error));
+            on_error(Box::new(error));
         }
-        run_hooks(&self.stop_hooks, &self.on_error, &ctx).await;
+        run_hooks(&stop_hooks, &on_error, &ctx).await;
         Ok(())
+    }
+
+    /// Takes the updates that the Bot API posts to a webhook, on a server
+    /// of its own, until `shutdown` completes; then, as
+    /// [`run_until`](Self::run_until) does, it waits for the handlers and
+    /// runs the [stop hooks](Self::on_stop).
+    ///
+    /// The server speaks plain HTTP: the Bot API posts only to HTTPS
+    /// URLs, so put a reverse proxy that holds the certificate in front of
+    /// it. Each post is answered once its update is taken in. Set the
+    /// webhook first, with the same secret and the kinds of update that
+    /// the handlers take:
+    ///
+    /// ```no_run
+    /// # async fn example(dispatcher: tg_botapi::dispatcher::Dispatcher, bot: tg_botapi::Bot) -> Result<(), Box<dyn std::error::Error>> {
+    /// use tg_botapi::webhook::WebhookConfig;
+    ///
+    /// bot.set_webhook("https://example.com/bot")
+    ///     .secret_token("a-long-random-secret")
+    ///     .allowed_updates(dispatcher.allowed_updates())
+    ///     .await?;
+    /// let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+    /// let config = WebhookConfig::new("/bot", "a-long-random-secret");
+    /// dispatcher.run_webhook(bot, listener, config, async { tokio::signal::ctrl_c().await.unwrap() }).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn run_webhook(
+        self,
+        bot: Bot,
+        listener: tokio::net::TcpListener,
+        config: WebhookConfig,
+        shutdown: impl Future<Output = ()>,
+    ) -> Result<(), Error> {
+        let ctx = context(&bot).await?;
+        let (intake, on_error, stop_hooks) = self.start(&ctx).await;
+        let config = Arc::new(config);
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let mut connections = tokio::task::JoinSet::new();
+        tokio::pin!(shutdown);
+        loop {
+            let accepted = tokio::select! {
+                biased;
+                () = &mut shutdown => break,
+                accepted = listener.accept() => accepted,
+            };
+            match accepted {
+                Ok((stream, _)) => {
+                    let (intake, config, stopping) = (intake.clone(), config.clone(), stopping.clone());
+                    connections.spawn(crate::webhook::serve(stream, intake, config, stopping));
+                }
+                Err(error) => {
+                    on_error(Box::new(error));
+                    tokio::select! {
+                        biased;
+                        () = &mut shutdown => break,
+                        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    }
+                }
+            }
+            // Those that finished.
+            while connections.try_join_next().is_some() {}
+        }
+        // Connections finish the post they are reading, and close.
+        let _ = stop.send(true);
+        while connections.join_next().await.is_some() {}
+        intake.finish().await;
+        run_hooks(&stop_hooks, &on_error, &ctx).await;
+        Ok(())
+    }
+
+    /// Runs the start hooks, and sets up the workers.
+    async fn start(self, ctx: &Context) -> (Intake, OnError, Vec<Hook>) {
+        run_hooks(&self.start_hooks, &self.on_error, ctx).await;
+        let intake = Intake {
+            groups: Arc::new(self.groups),
+            workers: Arc::new(tokio::sync::Semaphore::new(self.workers)),
+            size: self.workers,
+            lanes: Arc::default(),
+            by_chat: self.by_chat,
+            on_error: self.on_error.clone(),
+            ctx: ctx.clone(),
+        };
+        (intake, self.on_error, self.stop_hooks)
+    }
+}
+
+async fn context(bot: &Bot) -> Result<Context, Error> {
+    let me = bot.get_me().await?;
+    Ok(Context {
+        bot: bot.clone(),
+        me: Arc::new(me),
+    })
+}
+
+type OnError = Arc<dyn Fn(BoxError) + Send + Sync>;
+
+/// Takes updates in, and hands them to the workers.
+#[derive(Clone)]
+pub(crate) struct Intake {
+    groups: Arc<BTreeMap<i32, Vec<Matcher>>>,
+    workers: Arc<tokio::sync::Semaphore>,
+    size: usize,
+    lanes: Lanes,
+    by_chat: bool,
+    on_error: OnError,
+    ctx: Context,
+}
+
+impl Intake {
+    /// Waits for a worker, then hands the update over: to a task of its
+    /// own, or to its chat's turn.
+    pub(crate) async fn take(&self, update: Update) {
+        // With one worker, the next update waits here for the permit, so
+        // they are handled in order.
+        let permit = self.workers.clone().acquire_owned().await.expect("never closed");
+        let (groups, on_error, ctx) = (self.groups.clone(), self.on_error.clone(), self.ctx.clone());
+        let lane = self
+            .by_chat
+            .then(|| update.chat().map(|chat| chat.id).or(update.from().map(|user| user.id)));
+        let Some(Some(lane)) = lane else {
+            tokio::spawn(async move {
+                dispatch(&groups, &on_error, &ctx, &update).await;
+                drop(permit);
+            });
+            return;
+        };
+        {
+            let mut lanes = self.lanes.lock().unwrap();
+            if let Some(waiting) = lanes.get_mut(&lane) {
+                // Its chat's task takes it after those before it.
+                waiting.push_back((update, permit));
+                return;
+            }
+            lanes.insert(lane, VecDeque::new());
+        }
+        let lanes = self.lanes.clone();
+        tokio::spawn(async move {
+            let mut next = Some((update, permit));
+            while let Some((update, permit)) = next {
+                dispatch(&groups, &on_error, &ctx, &update).await;
+                drop(permit);
+                let mut lanes = lanes.lock().unwrap();
+                next = lanes.get_mut(&lane).and_then(VecDeque::pop_front);
+                if next.is_none() {
+                    lanes.remove(&lane);
+                }
+            }
+        });
+    }
+
+    /// Waits until every update taken in was handled.
+    async fn finish(&self) {
+        let all = u32::try_from(self.size).unwrap_or(u32::MAX);
+        drop(self.workers.acquire_many(all).await.expect("never closed"));
     }
 }
 
