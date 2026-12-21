@@ -55,6 +55,7 @@ mod media;
 mod message_extras;
 mod message_more;
 mod message_tools;
+mod start;
 pub use message_more::{
     CalendarPeriod, ChatTheme, FactCheck, PeerReaction, PeerReactionIter, PollVote, PollVoteIter, SearchCalendar,
     SearchPosition, Transcription,
@@ -170,6 +171,7 @@ pub use payments::{
 pub use polls::{AnswerVotes, NewPoll, PollResults, Reaction, ReactionCount};
 pub use privacy::{PrivacyKey, PrivacyRule};
 pub use profile::{Birthday, EmojiStatus, ProfileColor};
+pub use start::{SignInPrompt, Terminal};
 pub use stats::{
     ChannelStats, GroupStats, PostInteractions, PostStats, PublicForward, PublicForwardIter, StatsGraph, StatsValue,
     TopAdmin, TopPoster,
