@@ -1,6 +1,8 @@
 //! A data centre that the tests play, on loopback.
 #![allow(dead_code)]
 
+#[cfg(feature = "http")]
+pub mod http_front;
 pub mod key_exchange;
 pub mod password;
 #[allow(unused_imports)]
@@ -28,6 +30,8 @@ pub const INVOKE_WITH_LAYER: u32 = 0xda9b0d0d;
 pub const INIT_CONNECTION: u32 = 0xc1cd5ea9;
 pub const PING_DELAY_DISCONNECT: u32 = 0xf3427b8c;
 pub const BIND_TEMP_AUTH_KEY: u32 = 0xcdd42a05;
+/// `http_wait`, which asks the server to hold a POST open.
+pub const HTTP_WAIT: u32 = 0x9299359f;
 const GZIP_PACKED: u32 = 0x3072cfa1;
 /// The salt that the fake insists on. A client that connects with a saved
 /// key doesn't know it, so every connection starts with a refusal.
@@ -131,6 +135,8 @@ pub struct State {
     pub unknown_keys: usize,
     /// How many requests were refused for not saying which application this is.
     pub not_inited: usize,
+    /// How many `http_wait`s came, which an HTTP client sends to poll.
+    pub http_waits: usize,
     /// A message to send with each bind's answer, before it.
     pub push_on_bind: Option<Vec<u8>>,
     pub handler: Handler,
@@ -161,6 +167,7 @@ impl FakeDc {
             bind_errors: Vec::new(),
             unknown_keys: 0,
             not_inited: 0,
+            http_waits: 0,
             push_on_bind: None,
             handler: Box::new(handler),
         }));
@@ -413,6 +420,10 @@ impl Connection {
         let id = u32::from_le_bytes(body[..4].try_into().unwrap());
         let mut state = self.state.lock().unwrap();
         if id == mt::MsgsAck::CONSTRUCTOR_ID {
+            return Some(Vec::new());
+        }
+        if id == HTTP_WAIT {
+            state.http_waits += 1;
             return Some(Vec::new());
         }
         if id == PING_DELAY_DISCONNECT {

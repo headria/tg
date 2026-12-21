@@ -5,8 +5,8 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use tg_client::dispatcher::{CallbackQuery, Context, InlineQuery, Me};
-use tg_client::filters::{self, Filter, Regex};
+use tg_client::dispatcher::{Context, Me};
+use tg_client::filters::{self, Filter};
 use tg_client::{CachedPeer, Client, Message, PeerId, PeerKind};
 use tg_tl::{enums, types, Deserializable, Serializable};
 
@@ -549,8 +549,12 @@ async fn usernames_are_read_from_the_cache() {
     assert!(chat(&["alice"], user_peer(5)));
 }
 
+#[cfg(feature = "regex")]
 #[tokio::test]
 async fn patterns_search_texts_data_and_queries() {
+    use tg_client::dispatcher::{CallbackQuery, InlineQuery};
+    use tg_client::filters::Regex;
+
     let (_dc, ctx) = context().await;
     let greeting = filters::regex::<Message>(Regex::new(r"(?i)\bhello\b").unwrap());
     assert!(greeting.check(&message(user_peer(5), "Well, HELLO there", |_| {}), &ctx));

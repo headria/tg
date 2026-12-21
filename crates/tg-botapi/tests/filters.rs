@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use common::*;
 use serde_json::{json, Value};
-use tg_botapi::dispatcher::filters::{self, Filter, Regex};
+use tg_botapi::dispatcher::filters::{self, Filter};
 use tg_botapi::dispatcher::Context;
-use tg_botapi::types::{CallbackQuery, InlineQuery, Message, PreCheckoutQuery};
+use tg_botapi::types::Message;
 
 fn context() -> Context {
     let me = serde_json::from_value(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "Echo_Bot"}))
@@ -123,8 +123,12 @@ fn entities_are_found_in_texts_and_captions() {
     ));
 }
 
+#[cfg(feature = "regex")]
 #[test]
 fn patterns_search_texts_data_queries_and_payloads() {
+    use tg_botapi::dispatcher::filters::Regex;
+    use tg_botapi::types::{CallbackQuery, InlineQuery, PreCheckoutQuery};
+
     let ctx = context();
     let greeting = filters::regex::<Message>(Regex::new(r"(?i)\bhello\b").unwrap());
     assert!(greeting.check(&message(json!({"text": "Well, HELLO there"})), &ctx));

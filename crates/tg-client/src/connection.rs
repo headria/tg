@@ -137,7 +137,10 @@ impl Connector {
         if self.kind == TransportKind::Http {
             #[cfg(feature = "http")]
             {
-                let url = dc::https_url(dc_id, self.test_mode).ok_or(Error::UnknownDc(dc_id))?;
+                let url = match self.addresses.get(&dc_id) {
+                    Some(address) => format!("http://{address}/api"),
+                    None => dc::https_url(dc_id, self.test_mode).ok_or(Error::UnknownDc(dc_id))?,
+                };
                 return Ok(Connection::Http(http::HttpConnection::new(self.http.clone(), url)));
             }
             #[cfg(not(feature = "http"))]

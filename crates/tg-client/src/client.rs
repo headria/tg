@@ -229,7 +229,10 @@ pub struct Config {
     /// How often a TCP connection is checked with a ping. A connection
     /// whose ping has no answer by the next one is opened again.
     pub ping_interval: Duration,
-    /// TCP addresses to use in place of the built-in ones, by data centre.
+    /// Addresses to use in place of the built-in ones, by data centre. Over
+    /// HTTPS ([`TransportKind::Http`]), requests go to `http://address/api`
+    /// instead, which Telegram serves too: MTProto's own encryption
+    /// covers them.
     pub dc_addresses: HashMap<i32, SocketAddr>,
     /// Whether [`Client::next_update`] starts with what happened since the
     /// session's saved update state, as when the program was not running.

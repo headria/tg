@@ -472,6 +472,7 @@ mod tests {
         session
     }
 
+    #[cfg(feature = "sqlite")]
     fn sorted(mut session: SessionData) -> SessionData {
         session.peers.sort_by_key(|peer| peer.id.bot_api_id());
         session
