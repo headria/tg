@@ -756,3 +756,59 @@ async fn hooks_run_at_start_stop_and_around_broken_connections() {
         ]
     );
 }
+
+fn logging(log: &Log, name: &'static str, group: i32) -> Dispatcher {
+    let log = log.clone();
+    Dispatcher::new().group(group).on_message(filters::all(), move |_, _| {
+        let log = log.clone();
+        async move {
+            push(&log, name);
+            Ok(())
+        }
+    })
+}
+
+#[tokio::test]
+async fn handlers_come_and_go_while_it_runs() {
+    let (_dc, ctx) = context(Some("echo_bot")).await;
+    let log: Log = Arc::default();
+    let incoming = update(new_message(plain_text("hi"), 1));
+
+    // Built in, in group 1: added sets in group 0 go before it.
+    let dispatcher = {
+        let log = log.clone();
+        Dispatcher::new().group(1).on_message(filters::all(), move |_, _| {
+            let log = log.clone();
+            async move {
+                push(&log, "built in");
+                Ok(())
+            }
+        })
+    };
+    let handle = dispatcher.handle();
+    dispatcher.dispatch(&ctx, &incoming).await;
+    assert_eq!(std::mem::take(&mut *log.lock().unwrap()), ["built in"]);
+
+    let first = handle.add(logging(&log, "first", 0));
+    // In the same group as the first: it comes after it, so only the first runs.
+    let second = handle.add(logging(&log, "second", 0));
+    let third = handle.add(logging(&log, "third", 2));
+    assert_ne!(first, second);
+    dispatcher.dispatch(&ctx, &incoming).await;
+    assert_eq!(
+        std::mem::take(&mut *log.lock().unwrap()),
+        ["first", "built in", "third"]
+    );
+
+    assert!(handle.remove(first));
+    assert!(!handle.remove(first));
+    dispatcher.dispatch(&ctx, &incoming).await;
+    assert_eq!(
+        std::mem::take(&mut *log.lock().unwrap()),
+        ["second", "built in", "third"]
+    );
+
+    assert!(handle.clone().remove(second) && handle.remove(third));
+    dispatcher.dispatch(&ctx, &incoming).await;
+    assert_eq!(std::mem::take(&mut *log.lock().unwrap()), ["built in"]);
+}

@@ -272,3 +272,48 @@ async fn a_file_above_the_limit_is_refused_before_sending() {
     assert!(matches!(error, Error::FileTooLarge { .. }), "{error:?}");
     assert!(fakes.seen.lock().unwrap().parts.is_empty());
 }
+
+#[tokio::test]
+async fn some_parts_from_anywhere_in_the_file() {
+    // Three and a half parts, each unlike the others (`content` repeats
+    // every part).
+    let file: Vec<u8> = (0..3 * MIB + MIB / 2)
+        .map(|i| (i * 7 + i / 4096 + i / MIB * 31) as u8)
+        .collect();
+    let fakes = fakes(file.clone()).await;
+    let client = client(&fakes).await;
+    let sized = location(Some(4), Some(file.len() as u64));
+    async fn all(mut download: tg_client::Download) -> Vec<Vec<u8>> {
+        let mut parts = Vec::new();
+        while let Some(part) = download.next().await.unwrap() {
+            parts.push(part);
+        }
+        parts
+    }
+
+    // Skip one, take two.
+    let parts = all(client.download_parts(&sized, 1, Some(2)).unwrap()).await;
+    assert!(parts.concat() == file[MIB..3 * MIB]);
+    let reads = || fakes.seen.lock().unwrap().reads.len();
+    assert_eq!(reads(), 2);
+    // From the second to the end, without the size: it reads ahead, not
+    // knowing where the end is.
+    let parts = all(client.download_parts(&location(Some(4), None), 2, None).unwrap()).await;
+    assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [MIB, MIB / 2]);
+    assert!(parts.concat() == file[2 * MIB..]);
+    let before = reads();
+    // The last two, counted from the end.
+    let parts = all(client.download_parts(&sized, -2, None).unwrap()).await;
+    assert!(parts.concat() == file[2 * MIB..]);
+    // More from the end than there are is all of it.
+    let parts = all(client.download_parts(&sized, -9, Some(1)).unwrap()).await;
+    assert!(parts.concat() == file[..MIB]);
+    // None at all, and none past the end.
+    assert!(all(client.download_parts(&sized, 0, Some(0)).unwrap()).await.is_empty());
+    assert!(all(client.download_parts(&sized, 4, None).unwrap()).await.is_empty());
+    // Counting from the end needs the size.
+    assert!(client.download_parts(&location(Some(4), None), -1, None).is_err());
+
+    // With the size, only the parts asked for were read: 2, then 1.
+    assert_eq!(reads() - before, 3);
+}

@@ -405,7 +405,7 @@ type Matcher = Arc<dyn Fn(&Context, &Update, &Event) -> Option<BoxFuture> + Send
 
 /// Runs handlers for a client's updates. See [the module](self).
 pub struct Dispatcher {
-    groups: BTreeMap<i32, Vec<Matcher>>,
+    table: Arc<Table>,
     group: i32,
     workers: usize,
     on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
@@ -413,6 +413,57 @@ pub struct Dispatcher {
     on_stop: Vec<Hook>,
     on_connect: Vec<ConnectionHook>,
     on_disconnect: Vec<ConnectionHook>,
+}
+
+/// The handlers by group, each with the set it came in.
+#[derive(Default)]
+struct Table {
+    groups: std::sync::RwLock<BTreeMap<i32, Vec<(u64, Matcher)>>>,
+    /// The id of the last set added through a [`DispatcherHandle`].
+    last_set: std::sync::atomic::AtomicU64,
+}
+
+/// The set of the handlers that the dispatcher was built with.
+const BUILT_IN: u64 = 0;
+
+/// Adds handlers to a dispatcher and takes them away again, while it
+/// runs. See [`Dispatcher::handle`].
+#[derive(Clone)]
+pub struct DispatcherHandle {
+    table: Arc<Table>,
+}
+
+/// Handlers added together through a [`DispatcherHandle`], to take away
+/// together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HandlerSet(u64);
+
+impl DispatcherHandle {
+    /// Adds the handlers of another dispatcher, in their groups, after
+    /// those already in each group. Its hooks and settings are not taken.
+    pub fn add(&self, handlers: Dispatcher) -> HandlerSet {
+        let set = self.table.last_set.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let added = std::mem::take(&mut *handlers.table.groups.write().unwrap_or_else(|e| e.into_inner()));
+        let mut groups = self.table.groups.write().unwrap_or_else(|e| e.into_inner());
+        for (group, matchers) in added {
+            let into = groups.entry(group).or_default();
+            into.extend(matchers.into_iter().map(|(_, matcher)| (set, matcher)));
+        }
+        HandlerSet(set)
+    }
+
+    /// Takes away the handlers that were added as `set`. Returns whether
+    /// they were there.
+    pub fn remove(&self, set: HandlerSet) -> bool {
+        let mut groups = self.table.groups.write().unwrap_or_else(|e| e.into_inner());
+        let mut found = false;
+        for matchers in groups.values_mut() {
+            let before = matchers.len();
+            matchers.retain(|(of, _)| *of != set.0);
+            found |= matchers.len() != before;
+        }
+        found
+    }
 }
 
 /// Something to run when the dispatcher starts or stops.
@@ -463,7 +514,7 @@ macro_rules! handler {
 impl Dispatcher {
     pub fn new() -> Self {
         Self {
-            groups: BTreeMap::new(),
+            table: Arc::default(),
             group: 0,
             workers: 8,
             on_error: Arc::new(|error| eprintln!("tg-client: a handler failed: {error}")),
@@ -545,9 +596,19 @@ impl Dispatcher {
         self
     }
 
-    fn add(mut self, matcher: Matcher) -> Self {
-        self.groups.entry(self.group).or_default().push(matcher);
+    fn add(self, matcher: Matcher) -> Self {
+        let mut groups = self.table.groups.write().unwrap_or_else(|e| e.into_inner());
+        groups.entry(self.group).or_default().push((BUILT_IN, matcher));
+        drop(groups);
         self
+    }
+
+    /// A handle to add handlers and take them away again while the
+    /// dispatcher runs.
+    pub fn handle(&self) -> DispatcherHandle {
+        DispatcherHandle {
+            table: self.table.clone(),
+        }
     }
 
     /// New messages, in any chat, the account's own included.
@@ -878,7 +939,7 @@ impl Dispatcher {
 
     /// Runs the handlers that an update calls for, group by group.
     pub async fn dispatch(&self, ctx: &Context, update: &Update) {
-        dispatch(&self.groups, &self.on_error, ctx, update).await;
+        dispatch(&self.table, &self.on_error, ctx, update).await;
     }
 
     /// Reads the client's updates and handles them, for good: it returns
@@ -935,7 +996,7 @@ impl Dispatcher {
                 }
             }))
         });
-        let groups = Arc::new(self.groups);
+        let groups = self.table.clone();
         let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
         let mut shutdown = std::pin::pin!(shutdown);
         loop {
@@ -981,14 +1042,17 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn dispatch(
-    groups: &BTreeMap<i32, Vec<Matcher>>,
-    on_error: &Arc<dyn Fn(BoxError) + Send + Sync>,
-    ctx: &Context,
-    update: &Update,
-) {
+async fn dispatch(table: &Table, on_error: &Arc<dyn Fn(BoxError) + Send + Sync>, ctx: &Context, update: &Update) {
     let event = Event::from_update(&update.update);
-    for handlers in groups.values() {
+    // The handlers as they are now: they may change while these run.
+    let groups: Vec<Vec<Matcher>> = table
+        .groups
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|handlers| handlers.iter().map(|(_, matcher)| matcher.clone()).collect())
+        .collect();
+    for handlers in &groups {
         let Some(run) = handlers.iter().find_map(|matcher| matcher(ctx, update, &event)) else {
             continue;
         };

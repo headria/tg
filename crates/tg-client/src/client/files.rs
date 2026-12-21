@@ -209,7 +209,7 @@ impl Download {
             self.started = true;
             let part = self
                 .client
-                .fetch_part(&self.location, &mut self.dc_id, &self.cdn, 0)
+                .fetch_part(&self.location, &mut self.dc_id, &self.cdn, self.read_offset)
                 .await?;
             return Ok(self.hand_out(part));
         }
@@ -282,6 +282,33 @@ impl Client {
             waiting: BTreeMap::new(),
             end: location.size.and_then(|size| i64::try_from(size).ok()),
         }
+    }
+
+    /// [`download`](Self::download) of some of a file's megabyte parts:
+    /// from part `first` (counted from the end when negative, which needs
+    /// the file's size), and at most `limit` of them.
+    pub fn download_parts(&self, location: &FileLocation, first: i64, limit: Option<u64>) -> Result<Download, Error> {
+        let part_size = DOWNLOAD_PART as i64;
+        let size = location.size.and_then(|size| i64::try_from(size).ok());
+        let first = if first < 0 {
+            let size = size.ok_or(Error::Unexpected("counting parts from the end needs the file's size"))?;
+            let parts = (size + part_size - 1) / part_size;
+            (parts + first).max(0)
+        } else {
+            first
+        };
+        let mut download = self.download(location);
+        let start = first.saturating_mul(part_size);
+        // The first part comes from here, and the rest follow it.
+        download.read_offset = start;
+        if let Some(limit) = limit {
+            let stop = start.saturating_add(i64::try_from(limit).unwrap_or(i64::MAX).saturating_mul(part_size));
+            download.end = Some(download.end.map_or(stop, |end| end.min(stop)));
+        }
+        if download.end.is_some_and(|end| start >= end) {
+            download.done = true;
+        }
+        Ok(download)
     }
 
     /// Downloads a whole file into memory.
