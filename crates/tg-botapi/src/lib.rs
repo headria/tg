@@ -42,6 +42,7 @@ mod error;
 mod input_file;
 pub mod keyboard;
 mod polling;
+pub mod session;
 pub mod types;
 pub mod webhook;
 
