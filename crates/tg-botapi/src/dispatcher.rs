@@ -148,6 +148,65 @@ struct Table {
     groups: BTreeMap<i32, Vec<Matcher>>,
 }
 
+type Route = Arc<(Table, Arc<dyn Fn(BoxError) + Send + Sync>)>;
+type RouteKey = Arc<dyn Fn(&Context, &Update) -> Option<String> + Send + Sync>;
+
+/// Picks a dispatcher for each update by a key, as grammY's router
+/// plugin: a dispatcher per key, and one for the rest if wanted. Given to
+/// [`Dispatcher::router`], it is a handler in the current group that
+/// takes the updates that have a route; those without go on to the
+/// group's other handlers.
+///
+/// A route's handlers, watchers, groups, rate limit and `on_error` are
+/// its own; its kinds of update and commands are asked for by the
+/// dispatcher it is in. Its workers, hooks and conversations are not
+/// used.
+///
+/// ```no_run
+/// # fn example() -> tg_botapi::dispatcher::Dispatcher {
+/// use tg_botapi::dispatcher::{filters, Dispatcher, Router};
+///
+/// let router = Router::new(|_, update| Some(update.chat()?.kind.clone()))
+///     .route(
+///         "private",
+///         Dispatcher::new().on_message(filters::all(), |ctx, message| async move {
+///             ctx.bot.send_message(message.chat.id, "Just us here").await?;
+///             Ok(())
+///         }),
+///     )
+///     .otherwise(Dispatcher::new().on_message(filters::all(), |_, _| async { Ok(()) }));
+/// Dispatcher::new().router(router)
+/// # }
+/// ```
+pub struct Router {
+    key: RouteKey,
+    routes: HashMap<String, Dispatcher>,
+    otherwise: Option<Dispatcher>,
+}
+
+impl Router {
+    /// Routes by `key`: `None`, or a key with no route of its own, goes
+    /// to [`otherwise`](Self::otherwise).
+    pub fn new(key: impl Fn(&Context, &Update) -> Option<String> + Send + Sync + 'static) -> Self {
+        Self {
+            key: Arc::new(key),
+            routes: HashMap::new(),
+            otherwise: None,
+        }
+    }
+
+    pub fn route(mut self, key: impl Into<String>, dispatcher: Dispatcher) -> Self {
+        self.routes.insert(key.into(), dispatcher);
+        self
+    }
+
+    /// Where the updates without a route of their own go.
+    pub fn otherwise(mut self, dispatcher: Dispatcher) -> Self {
+        self.otherwise = Some(dispatcher);
+        self
+    }
+}
+
 /// Runs handlers for a bot's updates. See [the module](self).
 pub struct Dispatcher {
     table: Table,
@@ -268,6 +327,39 @@ impl Dispatcher {
     pub fn rate_limit(mut self, limiter: RateLimiter) -> Self {
         self.table.limiter = Some(limiter);
         self
+    }
+
+    /// Sends each update to the dispatcher of its route, as grammY's
+    /// router plugin, as a handler in the current group. See [`Router`].
+    pub fn router(mut self, router: Router) -> Self {
+        let mut routes = HashMap::new();
+        for (key, route) in router.routes {
+            routes.insert(key, self.take_route(route));
+        }
+        let otherwise = router.otherwise.map(|route| self.take_route(route));
+        let key = router.key;
+        let routes = Arc::new(routes);
+        let matcher: Matcher = Arc::new(move |ctx, update| {
+            let route = match key(ctx, update) {
+                Some(key) => routes.get(&key).or(otherwise.as_ref()),
+                None => otherwise.as_ref(),
+            }?
+            .clone();
+            let (ctx, update) = (ctx.clone(), update.clone());
+            Some(Box::pin(async move {
+                dispatch(&route.0, &route.1, &ctx, &update).await;
+                Ok(())
+            }) as BoxFuture)
+        });
+        self.table.groups.entry(self.group).or_default().push(matcher);
+        self
+    }
+
+    /// What a route keeps of its dispatcher; what it asks for goes to this one.
+    fn take_route(&mut self, route: Dispatcher) -> Route {
+        self.kinds.extend(route.kinds);
+        self.commands.extend(route.commands);
+        Arc::new((route.table, route.on_error))
     }
 
     /// Runs the buttons of [menus](crate::menu), as a handler of button
