@@ -401,3 +401,68 @@ async fn a_stop_cuts_waits_short() {
         assert_eq!(polls, 1, "failing {failing}");
     }
 }
+
+#[tokio::test]
+async fn each_chat_in_order_and_chats_at_once() {
+    let mut served = false;
+    let api = FakeApi::start(move |request| match request.api_method() {
+        "getMe" => ok(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "Echo_Bot"})),
+        "getUpdates" if !served => {
+            served = true;
+            ok(json!([
+                {"update_id": 1, "message": in_chat(1, chat(5, "private"), "slow")},
+                {"update_id": 2, "message": in_chat(2, chat(5, "private"), "a")},
+                {"update_id": 3, "edited_message": in_chat(1, chat(5, "private"), "b")},
+                {"update_id": 4, "message": in_chat(3, chat(-9, "supergroup"), "other chat")},
+                // No chat: it goes by its user, the one of chat 5.
+                {"update_id": 5, "inline_query": {"id": "i", "from": user(5, "Ada"), "query": "c", "offset": ""}},
+            ]))
+        }
+        // Once the chat's turn is over, a later update gets one of its own.
+        "getUpdates" if request.json()["offset"] == 6 => {
+            std::thread::sleep(Duration::from_millis(250));
+            ok(json!([{"update_id": 6, "message": in_chat(4, chat(5, "private"), "d")}]))
+        }
+        "getUpdates" => ok(json!([])),
+        other => panic!("{other}"),
+    })
+    .await;
+    let log: Log = Arc::default();
+    let (l1, l2, l3) = (log.clone(), log.clone(), log.clone());
+    let slow = |log: Log| {
+        move |_, message: Message| {
+            let log = log.clone();
+            async move {
+                let text = message.text.unwrap_or_default();
+                if text == "slow" {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                record(&log, text);
+                Ok(())
+            }
+        }
+    };
+    let dispatcher = Dispatcher::new()
+        .workers(4)
+        .in_order_by_chat()
+        .on_message(filters::all(), slow(l1))
+        .on_edited_message(filters::all(), slow(l2))
+        .on_inline_query(filters::all(), move |_, query| {
+            let log = l3.clone();
+            async move {
+                record(&log, query.query);
+                Ok(())
+            }
+        });
+    let done = log.clone();
+    let running = dispatcher.run_until(api.bot(), async move {
+        while done.lock().unwrap().len() < 6 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("every update handled")
+        .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["other chat", "slow", "a", "b", "c", "d"]);
+}

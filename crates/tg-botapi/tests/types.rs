@@ -169,3 +169,141 @@ fn chat_ids_take_numbers_and_usernames() {
     assert_eq!(write(&tg_botapi::ChatId::from(5)), json!(5));
     assert_eq!(tg_botapi::methods::VERSION, "Bot API 10.5");
 }
+
+#[test]
+fn updates_say_their_chat_and_sender() {
+    let user = |id: i64| json!({"id": id, "is_bot": false, "first_name": "U"});
+    let chat = |id: i64| json!({"id": id, "type": "supergroup", "title": "C"});
+    let message = json!({"message_id": 1, "date": 0, "chat": chat(-1), "from": user(1)});
+    let member = json!({"chat": chat(-2), "from": user(2), "date": 0,
+        "old_chat_member": {"status": "left", "user": user(2)}, "new_chat_member": {"status": "member", "user": user(2)}});
+    let boost =
+        json!({"boost_id": "b", "add_date": 0, "expiration_date": 0, "source": {"source": "premium", "user": user(9)}});
+    let cases = [
+        ("message", message.clone(), Some(-1), Some(1)),
+        ("edited_message", message.clone(), Some(-1), Some(1)),
+        ("channel_post", message.clone(), Some(-1), Some(1)),
+        ("edited_channel_post", message.clone(), Some(-1), Some(1)),
+        ("business_message", message.clone(), Some(-1), Some(1)),
+        ("edited_business_message", message.clone(), Some(-1), Some(1)),
+        ("guest_message", message.clone(), Some(-1), Some(1)),
+        (
+            "callback_query",
+            json!({"id": "q", "from": user(3), "chat_instance": "c", "message": message}),
+            Some(-1),
+            Some(3),
+        ),
+        (
+            "inline_query",
+            json!({"id": "i", "from": user(4), "query": "", "offset": ""}),
+            None,
+            Some(4),
+        ),
+        (
+            "chosen_inline_result",
+            json!({"result_id": "r", "from": user(5), "query": ""}),
+            None,
+            Some(5),
+        ),
+        (
+            "shipping_query",
+            json!({"id": "s", "from": user(6), "invoice_payload": "p",
+            "shipping_address": {"country_code": "NL", "state": "", "city": "A", "street_line1": "s", "street_line2": "", "post_code": "1"}}),
+            None,
+            Some(6),
+        ),
+        (
+            "pre_checkout_query",
+            json!({"id": "p", "from": user(7), "currency": "XTR", "total_amount": 1, "invoice_payload": "p"}),
+            None,
+            Some(7),
+        ),
+        ("my_chat_member", member.clone(), Some(-2), Some(2)),
+        ("chat_member", member, Some(-2), Some(2)),
+        (
+            "chat_join_request",
+            json!({"chat": chat(-3), "from": user(8), "user_chat_id": 8, "date": 0}),
+            Some(-3),
+            Some(8),
+        ),
+        (
+            "message_reaction",
+            json!({"chat": chat(-4), "message_id": 1, "user": user(10), "date": 0, "old_reaction": [], "new_reaction": []}),
+            Some(-4),
+            Some(10),
+        ),
+        (
+            "message_reaction_count",
+            json!({"chat": chat(-5), "message_id": 1, "date": 0, "reactions": []}),
+            Some(-5),
+            None,
+        ),
+        ("chat_boost", json!({"chat": chat(-6), "boost": boost}), Some(-6), None),
+        (
+            "removed_chat_boost",
+            json!({"chat": chat(-7), "boost_id": "b", "remove_date": 0, "source": {"source": "premium", "user": user(9)}}),
+            Some(-7),
+            None,
+        ),
+        (
+            "deleted_business_messages",
+            json!({"business_connection_id": "b", "chat": chat(-8), "message_ids": [1]}),
+            Some(-8),
+            None,
+        ),
+        (
+            "stopped_message_generation",
+            json!({"chat": chat(-9), "draft_id": 1}),
+            Some(-9),
+            None,
+        ),
+        (
+            "poll_answer",
+            json!({"poll_id": "p", "user": user(11), "option_ids": [], "option_persistent_ids": []}),
+            None,
+            Some(11),
+        ),
+        (
+            "poll_answer",
+            json!({"poll_id": "p", "voter_chat": chat(-10), "option_ids": [], "option_persistent_ids": []}),
+            Some(-10),
+            None,
+        ),
+        (
+            "business_connection",
+            json!({"id": "b", "user": user(12), "user_chat_id": 12, "date": 0, "is_enabled": true}),
+            None,
+            Some(12),
+        ),
+        (
+            "purchased_paid_media",
+            json!({"from": user(13), "paid_media_payload": "p"}),
+            None,
+            Some(13),
+        ),
+        (
+            "managed_bot",
+            json!({"user": user(14), "bot": user(15)}),
+            None,
+            Some(14),
+        ),
+        (
+            "subscription",
+            json!({"user": user(16), "invoice_payload": "p", "state": "active"}),
+            None,
+            Some(16),
+        ),
+        (
+            "poll",
+            json!({"id": "p", "question": "q", "options": [], "total_voter_count": 0, "is_closed": false,
+            "is_anonymous": true, "type": "regular", "allows_multiple_answers": false}),
+            None,
+            None,
+        ),
+    ];
+    for (kind, value, chat, from) in cases {
+        let update: Update = read(json!({"update_id": 1, kind: value}));
+        assert_eq!(update.chat().map(|chat| chat.id), chat, "{kind}");
+        assert_eq!(update.from().map(|user| user.id), from, "{kind}");
+    }
+}

@@ -32,7 +32,7 @@
 //! with [`sequential`](Dispatcher::sequential). Only the kinds of update
 //! that some handler takes are asked for.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -72,12 +72,16 @@ pub struct Context {
 
 type Matcher = Arc<dyn Fn(&Context, &Update) -> Option<BoxFuture> + Send + Sync>;
 type Hook = Arc<dyn Fn(Context) -> BoxFuture + Send + Sync>;
+/// The updates waiting for their chat's turn, by chat, for chats whose
+/// updates are being handled.
+type Lanes = Arc<std::sync::Mutex<HashMap<i64, VecDeque<(Update, tokio::sync::OwnedSemaphorePermit)>>>>;
 
 /// Runs handlers for a bot's updates. See [the module](self).
 pub struct Dispatcher {
     groups: BTreeMap<i32, Vec<Matcher>>,
     group: i32,
     workers: usize,
+    by_chat: bool,
     kinds: BTreeSet<&'static str>,
     on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
     start_hooks: Vec<Hook>,
@@ -114,6 +118,7 @@ impl Dispatcher {
             groups: BTreeMap::new(),
             group: 0,
             workers: 8,
+            by_chat: false,
             kinds: BTreeSet::new(),
             on_error: Arc::new(|error| eprintln!("tg-botapi: a handler failed: {error}")),
             start_hooks: Vec::new(),
@@ -136,6 +141,16 @@ impl Dispatcher {
     /// Handles updates one at a time, in the order they came.
     pub fn sequential(self) -> Self {
         self.workers(1)
+    }
+
+    /// Handles each chat's updates one at a time, in the order they came,
+    /// and different chats' at once, as many as the
+    /// [workers](Self::workers). Updates without a chat go by the user
+    /// they came from, and those with neither by nothing. The workers then
+    /// count the updates taken in, waiting in their chat's turn or handled.
+    pub fn in_order_by_chat(mut self) -> Self {
+        self.by_chat = true;
+        self
     }
 
     /// What to do with a handler's error, and with errors fetching updates.
@@ -279,16 +294,48 @@ impl Dispatcher {
         let mut poller = bot.poller().allowed_updates(self.allowed_updates());
         let groups = Arc::new(self.groups);
         let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
+        let lanes: Lanes = Arc::default();
+        let by_chat = self.by_chat;
         let handle = |update: Update| {
-            let (groups, workers, on_error, ctx) =
-                (groups.clone(), workers.clone(), self.on_error.clone(), ctx.clone());
+            let (groups, workers, on_error, ctx, lanes) = (
+                groups.clone(),
+                workers.clone(),
+                self.on_error.clone(),
+                ctx.clone(),
+                lanes.clone(),
+            );
             async move {
                 // With one worker, the next update waits here for the
                 // permit, so they are handled in order.
                 let permit = workers.acquire_owned().await.expect("never closed");
+                let lane = by_chat.then(|| update.chat().map(|chat| chat.id).or(update.from().map(|user| user.id)));
+                let Some(Some(lane)) = lane else {
+                    tokio::spawn(async move {
+                        dispatch(&groups, &on_error, &ctx, &update).await;
+                        drop(permit);
+                    });
+                    return;
+                };
+                {
+                    let mut lanes = lanes.lock().unwrap();
+                    if let Some(waiting) = lanes.get_mut(&lane) {
+                        // Its chat's task takes it after those before it.
+                        waiting.push_back((update, permit));
+                        return;
+                    }
+                    lanes.insert(lane, VecDeque::new());
+                }
                 tokio::spawn(async move {
-                    dispatch(&groups, &on_error, &ctx, &update).await;
-                    drop(permit);
+                    let mut next = Some((update, permit));
+                    while let Some((update, permit)) = next {
+                        dispatch(&groups, &on_error, &ctx, &update).await;
+                        drop(permit);
+                        let mut lanes = lanes.lock().unwrap();
+                        next = lanes.get_mut(&lane).and_then(VecDeque::pop_front);
+                        if next.is_none() {
+                            lanes.remove(&lane);
+                        }
+                    }
                 });
             }
         };

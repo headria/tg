@@ -159,8 +159,8 @@ impl From<ParseMode> for String {
 }
 
 impl Update {
-    /// The message, edited message, channel post or business message that
-    /// the update carries, if any.
+    /// The message, edited message, channel post, business message or
+    /// guest message that the update carries, if any.
     pub fn any_message(&self) -> Option<&Message> {
         self.message
             .as_deref()
@@ -169,6 +169,7 @@ impl Update {
             .or(self.edited_channel_post.as_deref())
             .or(self.business_message.as_deref())
             .or(self.edited_business_message.as_deref())
+            .or(self.guest_message.as_deref())
     }
 
     /// The user that the update came from, when there is one.
@@ -176,16 +177,23 @@ impl Update {
         if let Some(message) = self.any_message() {
             return message.from.as_ref();
         }
-        if let Some(query) = &self.callback_query {
-            return Some(&query.from);
-        }
-        if let Some(query) = &self.inline_query {
-            return Some(&query.from);
-        }
-        if let Some(chosen) = &self.chosen_inline_result {
-            return Some(&chosen.from);
-        }
-        None
+        let user = None
+            .or(self.callback_query.as_ref().map(|query| &query.from))
+            .or(self.inline_query.as_ref().map(|query| &query.from))
+            .or(self.chosen_inline_result.as_ref().map(|chosen| &chosen.from))
+            .or(self.shipping_query.as_ref().map(|query| &query.from))
+            .or(self.pre_checkout_query.as_ref().map(|query| &query.from))
+            .or(self.my_chat_member.as_ref().map(|update| &update.from))
+            .or(self.chat_member.as_ref().map(|update| &update.from))
+            .or(self.chat_join_request.as_ref().map(|request| &request.from))
+            .or(self.business_connection.as_ref().map(|connection| &connection.user))
+            .or(self.purchased_paid_media.as_ref().map(|purchase| &purchase.from))
+            .or(self.widget_query.as_ref().map(|query| &query.from))
+            .or(self.shared_widget_query.as_ref().map(|query| &query.from))
+            .or(self.managed_bot.as_ref().map(|update| &update.user))
+            .or(self.subscription.as_ref().map(|update| &update.user));
+        user.or_else(|| self.poll_answer.as_ref()?.user.as_ref())
+            .or_else(|| self.message_reaction.as_ref()?.user.as_ref())
     }
 
     /// The chat that the update is about, when there is one.
@@ -196,10 +204,19 @@ impl Update {
         if let Some(query) = &self.callback_query {
             return query.message.as_deref().map(MaybeInaccessibleMessage::chat);
         }
-        self.my_chat_member
-            .as_ref()
-            .or(self.chat_member.as_ref())
-            .map(|update| &update.chat)
+        if let Some(query) = &self.widget_query {
+            return query.chat.as_ref();
+        }
+        None.or(self.my_chat_member.as_ref().map(|update| &update.chat))
+            .or(self.chat_member.as_ref().map(|update| &update.chat))
+            .or(self.chat_join_request.as_ref().map(|request| &request.chat))
+            .or(self.message_reaction.as_ref().map(|update| &update.chat))
+            .or(self.message_reaction_count.as_ref().map(|update| &update.chat))
+            .or(self.chat_boost.as_ref().map(|update| &update.chat))
+            .or(self.removed_chat_boost.as_ref().map(|update| &update.chat))
+            .or(self.deleted_business_messages.as_ref().map(|update| &update.chat))
+            .or(self.stopped_message_generation.as_ref().map(|update| &update.chat))
+            .or_else(|| self.poll_answer.as_ref()?.voter_chat.as_ref())
     }
 }
 
