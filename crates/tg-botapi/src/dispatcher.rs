@@ -69,6 +69,19 @@ impl fmt::Display for StopPropagation {
 
 impl std::error::Error for StopPropagation {}
 
+/// A handler's error that also keeps the groups after it from seeing the
+/// update: the error is reported, and the update goes no further.
+#[derive(Debug)]
+pub(crate) struct Stopped(pub(crate) BoxError);
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Stopped {}
+
 /// What every handler gets: the bot, and who it is.
 #[derive(Debug, Clone)]
 pub struct Context {
@@ -502,6 +515,27 @@ impl Dispatcher {
         self
     }
 
+    /// Gives messages and button presses to the [wizards](crate::scenes)
+    /// that their senders are in, before every other handler; an update a
+    /// wizard took goes no further, even if its step failed.
+    pub fn scenes<S: crate::session::Storage<crate::scenes::SceneState>>(
+        mut self,
+        scenes: &crate::scenes::Scenes<S>,
+    ) -> Self {
+        let scenes = scenes.clone();
+        let group = std::mem::replace(&mut self.group, i32::MIN);
+        self.kinds.insert("callback_query");
+        self = self.add(
+            "message",
+            Arc::new(move |ctx, update| {
+                (update.message.is_some() || update.callback_query.is_some())
+                    .then(|| Box::pin(scenes.clone().dispatch(ctx.clone(), update.clone())) as BoxFuture)
+            }),
+        );
+        self.group = group;
+        self
+    }
+
     /// Every update, of every kind.
     pub fn on_update<H, F>(mut self, filter: Filter<Update>, handler: H) -> Self
     where
@@ -810,7 +844,13 @@ async fn dispatch(table: &Table, on_error: &Arc<dyn Fn(BoxError) + Send + Sync>,
         match run.await {
             Ok(()) => {}
             Err(error) if error.is::<StopPropagation>() => return,
-            Err(error) => on_error(error),
+            Err(error) => match error.downcast::<Stopped>() {
+                Ok(stopped) => {
+                    on_error(stopped.0);
+                    return;
+                }
+                Err(error) => on_error(error),
+            },
         }
     }
 }

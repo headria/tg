@@ -53,6 +53,7 @@ pub mod members;
 pub mod menu;
 mod polling;
 pub mod ratelimit;
+pub mod scenes;
 pub mod session;
 pub mod throttle;
 pub mod types;
