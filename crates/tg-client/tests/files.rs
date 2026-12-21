@@ -464,3 +464,53 @@ async fn uploads_say_how_far_they_are_and_can_be_stopped() {
         .unwrap();
     assert_eq!(seen, [(0, 0)]);
 }
+
+#[tokio::test]
+async fn a_message_downloads_its_own_file() {
+    let file = content(MIB + 10);
+    let fakes = fakes(file.clone()).await;
+    let client = client(&fakes).await;
+    let document = types::Document {
+        id: 1,
+        access_hash: 2,
+        file_reference: vec![3],
+        date: 1_700_000_000,
+        mime_type: "application/octet-stream".into(),
+        size: file.len() as i64,
+        thumbs: None,
+        video_thumbs: None,
+        dc_id: 4,
+        attributes: Vec::new(),
+    };
+    let mut message = tg_client::Message::from(fake_message(
+        1,
+        types::PeerUser { user_id: ME }.into(),
+        1_700_000_000,
+        "a file",
+    ));
+    if let enums::Message::Message(raw) = &mut message.raw {
+        raw.media = Some(
+            types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: false,
+                round: false,
+                voice: false,
+                document: Some(document.into()),
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }
+            .into(),
+        );
+    }
+    assert!(message.download(&client).await.unwrap().unwrap() == file);
+    let path = std::env::temp_dir().join(format!("tg-message-file-{}.bin", std::process::id()));
+    assert_eq!(
+        message.download_to(&client, &path).await.unwrap(),
+        Some(file.len() as u64)
+    );
+    assert!(std::fs::read(&path).unwrap() == file);
+    std::fs::remove_file(&path).unwrap();
+}

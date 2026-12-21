@@ -286,10 +286,33 @@ async fn dc() -> FakeDc {
             vec![Action::Result(updates(all))]
         } else if call.is::<functions::messages::DeleteMessages>() {
             let request = functions::messages::DeleteMessages::from_bytes(query).unwrap();
+            // Message 404 is already gone.
+            let deleted = request.id.iter().filter(|id| **id != 404).count() as i32;
             result(enums::messages::AffectedMessages::from(
                 types::messages::AffectedMessages {
-                    pts: 10 + request.id.len() as i32,
-                    pts_count: request.id.len() as i32,
+                    pts: 10 + deleted,
+                    pts_count: deleted,
+                },
+            ))
+        } else if call.is::<functions::messages::UpdatePinnedMessage>()
+            || call.is::<functions::messages::SendReaction>()
+        {
+            vec![Action::Result(updates(Vec::new()))]
+        } else if call.is::<functions::messages::ReadHistory>() {
+            result(enums::messages::AffectedMessages::from(
+                types::messages::AffectedMessages { pts: 10, pts_count: 0 },
+            ))
+        } else if call.is::<functions::messages::GetBotCallbackAnswer>() {
+            let request = functions::messages::GetBotCallbackAnswer::from_bytes(query).unwrap();
+            let pressed = String::from_utf8(request.data.unwrap_or_default()).unwrap();
+            result(enums::messages::BotCallbackAnswer::from(
+                types::messages::BotCallbackAnswer {
+                    alert: false,
+                    has_url: false,
+                    native_ui: false,
+                    message: Some(format!("pressed {pressed} on {}", request.msg_id)),
+                    url: None,
+                    cache_time: 0,
                 },
             ))
         } else if call.is::<functions::updates::GetState>() {
@@ -731,4 +754,101 @@ async fn messages_are_fetched_from_a_channel_in_the_order_asked() {
         }
         .into()
     );
+}
+
+#[tokio::test]
+async fn a_message_does_things_in_its_own_chat() {
+    let dc = dc().await;
+    let client = client(&dc).await;
+    let me = PeerId::User(ME);
+    let message = client.send_message(me, "hello").await.unwrap();
+    assert_eq!(message.id(), 101);
+
+    let reply = message.reply_text(&client, "a reply").await.unwrap();
+    assert_eq!((reply.id(), reply.text(), reply.chat()), (102, "a reply", Some(me)));
+    let request = requests::<functions::messages::SendMessage>(&dc).pop().unwrap();
+    assert_eq!(request.peer, enums::InputPeer::InputPeerSelf);
+    let Some(enums::InputReplyTo::Message(to)) = &request.reply_to else {
+        panic!("not a reply")
+    };
+    assert_eq!(to.reply_to_msg_id, 101);
+    message
+        .reply(&client, InputMessage::markdown("**bold**"))
+        .await
+        .unwrap();
+    assert_eq!(requests::<functions::messages::SendMessage>(&dc).len(), 3);
+
+    let edited = message.edit_text(&client, "changed").await.unwrap();
+    assert_eq!((edited.id(), edited.text()), (101, "changed"));
+
+    client.resolve_username("ada").await.unwrap();
+    let forwarded = message.forward(&client, PeerId::User(ADA)).await.unwrap().unwrap();
+    assert_eq!(forwarded.text(), "forwarded 101");
+    let request = requests::<functions::messages::ForwardMessages>(&dc).pop().unwrap();
+    assert_eq!(
+        (request.from_peer, &request.id[..]),
+        (enums::InputPeer::InputPeerSelf, &[101][..])
+    );
+    assert_ne!(request.to_peer, enums::InputPeer::InputPeerSelf);
+    let copy = message.copy(&client, me).await.unwrap();
+    assert_eq!(copy.text(), "hello");
+
+    message.pin(&client, true).await.unwrap();
+    message.unpin(&client).await.unwrap();
+    let pins = requests::<functions::messages::UpdatePinnedMessage>(&dc);
+    let pins: Vec<_> = pins.iter().map(|pin| (pin.id, pin.silent, pin.unpin)).collect();
+    assert_eq!(pins, [(101, true, false), (101, false, true)]);
+
+    message.react(&client, &["👍".into()], true).await.unwrap();
+    let reaction = requests::<functions::messages::SendReaction>(&dc).pop().unwrap();
+    assert_eq!((reaction.msg_id, reaction.big), (101, true));
+
+    message.read(&client).await.unwrap();
+    assert_eq!(
+        requests::<functions::messages::ReadHistory>(&dc).pop().unwrap().max_id,
+        101
+    );
+
+    // Buttons by row and column; only those with callback data press.
+    let mut with_buttons = message.clone();
+    if let enums::Message::Message(raw) = &mut with_buttons.raw {
+        raw.reply_markup = Some(tg_client::keyboard::inline([
+            vec![tg_client::keyboard::InlineButton::callback("A", "a")],
+            vec![
+                tg_client::keyboard::InlineButton::callback("B", "b"),
+                tg_client::keyboard::InlineButton::url("Site", "https://example.com"),
+            ],
+        ]));
+    }
+    let answer = with_buttons.click(&client, 1, 0).await.unwrap();
+    assert_eq!(answer.message.as_deref(), Some("pressed b on 101"));
+    assert_eq!(
+        with_buttons.click(&client, 0, 0).await.unwrap().message.as_deref(),
+        Some("pressed a on 101")
+    );
+    for (row, column) in [(1, 1), (2, 0), (0, 1)] {
+        assert!(matches!(
+            with_buttons.click(&client, row, column).await,
+            Err(Error::Unexpected(_))
+        ));
+    }
+    assert!(matches!(message.click(&client, 0, 0).await, Err(Error::Unexpected(_))));
+    assert_eq!(requests::<functions::messages::GetBotCallbackAnswer>(&dc).len(), 2);
+
+    // Nothing to download.
+    assert!(message.download(&client).await.unwrap().is_none());
+    let path = std::env::temp_dir().join(format!("tg-nothing-{}", std::process::id()));
+    assert!(message.download_to(&client, &path).await.unwrap().is_none());
+    assert!(!path.exists());
+
+    assert!(message.delete(&client, true).await.unwrap());
+    let request = requests::<functions::messages::DeleteMessages>(&dc).pop().unwrap();
+    assert_eq!((request.revoke, &request.id[..]), (true, &[101][..]));
+    let gone = tg_client::Message::from(self::message(404, me.to_peer(), "gone", None));
+    assert!(!gone.delete(&client, false).await.unwrap());
+
+    // A message that doesn't say its chat can't do any of it.
+    let lost = tg_client::Message::from(enums::Message::from(types::MessageEmpty { id: 9, peer_id: None }));
+    assert!(matches!(lost.reply_text(&client, "x").await, Err(Error::Unexpected(_))));
+    assert!(matches!(lost.delete(&client, false).await, Err(Error::Unexpected(_))));
 }

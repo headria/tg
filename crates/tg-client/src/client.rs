@@ -60,6 +60,7 @@ pub use message_more::{
     SearchPosition, Transcription,
 };
 mod account_more;
+mod bound;
 mod messages;
 mod music;
 mod notifications;
