@@ -41,10 +41,15 @@ struct Sent {
 
 /// Decrypts a packet from the client, and splits a container into its messages.
 fn open(packet: &[u8]) -> Vec<Sent> {
-    let plaintext = decrypt_from(packet, &auth_key(), Side::Client).unwrap();
+    open_as(packet, &auth_key(), SESSION_ID)
+}
+
+/// [`open`] for a packet under another key or session.
+fn open_as(packet: &[u8], key: &AuthKey, session_id: i64) -> Vec<Sent> {
+    let plaintext = decrypt_from(packet, key, Side::Client).unwrap();
     let mut cursor = Cursor::new(&plaintext);
     let salt = i64::deserialize(&mut cursor).unwrap();
-    assert_eq!(i64::deserialize(&mut cursor).unwrap(), SESSION_ID);
+    assert_eq!(i64::deserialize(&mut cursor).unwrap(), session_id);
     let msg_id = i64::deserialize(&mut cursor).unwrap();
     let seq_no = i32::deserialize(&mut cursor).unwrap();
     let len = u32::deserialize(&mut cursor).unwrap() as usize;
@@ -881,4 +886,176 @@ fn cancelled_requests_are_dropped() {
     );
     assert_eq!(mtp.pending_requests(), 0);
     assert!(!mtp.cancel(kept));
+}
+
+fn perm_key() -> AuthKey {
+    AuthKey::from_bytes(core::array::from_fn(|i| (i * 3 + 11) as u8))
+}
+
+/// What `auth.bindTempAuthKey` said, with its inner message opened by the
+/// permanent key: the request's fields, then the inner message's id and
+/// its `bind_auth_key_inner`.
+fn open_bind(body: &[u8]) -> (i64, i64, i32, i64, types::BindAuthKeyInner) {
+    let mut cursor = Cursor::new(body);
+    assert_eq!(
+        u32::deserialize(&mut cursor).unwrap(),
+        0xcdd42a05,
+        "auth.bindTempAuthKey"
+    );
+    let perm_auth_key_id = i64::deserialize(&mut cursor).unwrap();
+    let nonce = i64::deserialize(&mut cursor).unwrap();
+    let expires_at = i32::deserialize(&mut cursor).unwrap();
+    let encrypted = cursor.read_bytes().unwrap();
+    assert_eq!(cursor.remaining(), 0);
+
+    let plaintext = tg_crypto::message_v1::decrypt_from(encrypted, &perm_key(), Side::Client).unwrap();
+    let mut cursor = Cursor::new(&plaintext);
+    let _salt = i64::deserialize(&mut cursor).unwrap();
+    let _session_id = i64::deserialize(&mut cursor).unwrap();
+    let msg_id = i64::deserialize(&mut cursor).unwrap();
+    assert_eq!(i32::deserialize(&mut cursor).unwrap(), 0);
+    let _len = i32::deserialize(&mut cursor).unwrap();
+    assert_eq!(
+        u32::deserialize(&mut cursor).unwrap(),
+        0x75a3f765,
+        "bind_auth_key_inner"
+    );
+    let inner = types::BindAuthKeyInner::deserialize(&mut cursor).unwrap();
+    (perm_auth_key_id, nonce, expires_at, msg_id, inner)
+}
+
+#[test]
+fn a_bind_request_names_the_message_that_carries_it() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+    let request = mtp.enqueue_bind(perm_key(), 1_900_000_000);
+    let sent = open(&mtp.poll_outgoing().unwrap());
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].seq_no, 1, "the bind is content");
+
+    let (perm_id, nonce, expires_at, msg_id, inner) = open_bind(&sent[0].body);
+    assert_eq!(perm_id, i64::from_le_bytes(perm_key().key_id()));
+    assert_eq!(expires_at, 1_900_000_000);
+    assert_eq!(msg_id, sent[0].msg_id);
+    assert_eq!(inner.nonce, nonce);
+    assert_eq!(inner.perm_auth_key_id, perm_id);
+    assert_eq!(inner.temp_auth_key_id, i64::from_le_bytes(auth_key().key_id()));
+    assert_eq!(inner.temp_session_id, SESSION_ID);
+    assert_eq!(inner.expires_at, 1_900_000_000);
+
+    // Over a new connection it goes again as the same message.
+    mtp.reset_connection();
+    let again = open(&mtp.poll_outgoing().unwrap());
+    assert_eq!(again[0].msg_id, sent[0].msg_id);
+    assert_eq!(again[0].body, sent[0].body);
+
+    // A refused salt makes it a new message, which names its new id.
+    let (_, packet) = server.packet(&boxed(&types::BadServerSalt {
+        bad_msg_id: sent[0].msg_id,
+        bad_msg_seqno: 1,
+        error_code: 48,
+        new_server_salt: 77,
+    }));
+    assert_eq!(mtp.process(&packet).unwrap(), []);
+    let resent: Vec<Sent> = open(&mtp.poll_outgoing().unwrap())
+        .into_iter()
+        .filter(|m| m.seq_no % 2 == 1)
+        .collect();
+    assert_eq!(resent.len(), 1);
+    assert!(resent[0].msg_id > sent[0].msg_id);
+    let (_, again_nonce, _, again_msg_id, again_inner) = open_bind(&resent[0].body);
+    assert_eq!(again_msg_id, resent[0].msg_id);
+    assert_eq!((again_nonce, again_inner.nonce), (nonce, nonce));
+
+    let (_, packet) = server.packet(&rpc_result(resent[0].msg_id, &0x997275b5u32.to_le_bytes()));
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request,
+            result: Ok(0x997275b5u32.to_le_bytes().to_vec())
+        }]
+    );
+}
+
+#[test]
+fn a_new_session_takes_over_the_unanswered_requests() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+    let answered = mtp.enqueue(vec![1, 0, 0, 0]);
+    let waiting = mtp.enqueue(vec![2, 0, 0, 0]);
+    let old = open(&mtp.poll_outgoing().unwrap());
+    let (_, packet) = server.packet(&rpc_result(old[0].msg_id, &RESULT));
+    assert_eq!(mtp.process(&packet).unwrap().len(), 1);
+    let queued = mtp.enqueue(vec![3, 0, 0, 0]);
+
+    // The new session under its own key, which has heard from the server.
+    let new_key = AuthKey::from_bytes([0x42; 256]);
+    let new_session = 0x0005_e551;
+    let mut other = Mtp::with_session(Session::with_session_id(new_key.clone(), 555, 0, new_session));
+    let mut plaintext = Vec::new();
+    555i64.serialize(&mut plaintext);
+    new_session.serialize(&mut plaintext);
+    let server_msg = server.msg_id();
+    server_msg.serialize(&mut plaintext);
+    1i32.serialize(&mut plaintext);
+    let pong = boxed(&types::Pong { msg_id: 0, ping_id: 0 });
+    (pong.len() as i32).serialize(&mut plaintext);
+    plaintext.extend_from_slice(&pong);
+    let pong_packet = encrypt_with(&plaintext, &new_key, Side::Server, &[0; 32]);
+    assert_eq!(other.process(&pong_packet).unwrap(), []);
+    // And asked about a message, which wants an answer.
+    let mut plaintext = Vec::new();
+    555i64.serialize(&mut plaintext);
+    new_session.serialize(&mut plaintext);
+    server.msg_id().serialize(&mut plaintext);
+    0i32.serialize(&mut plaintext);
+    let question = boxed(&types::MsgsStateReq { msg_ids: vec![1] });
+    (question.len() as i32).serialize(&mut plaintext);
+    plaintext.extend_from_slice(&question);
+    let packet = encrypt_with(&plaintext, &new_key, Side::Server, &[0; 32]);
+    assert_eq!(other.process(&packet).unwrap(), []);
+
+    mtp.switch_to(other);
+    assert_eq!(mtp.session().session_id(), new_session);
+    let sent = open_as(&mtp.poll_outgoing().unwrap(), &new_key, new_session);
+    assert!(sent.iter().all(|m| m.salt == 555));
+    let service: Vec<&Sent> = sent.iter().filter(|m| m.seq_no % 2 == 0).collect();
+    assert_eq!(service.len(), 2);
+    assert_eq!(acked_ids(service[0]), [server_msg], "only the new session's messages");
+    assert_eq!(
+        service[1].body[..4],
+        types::MsgsStateInfo::CONSTRUCTOR_ID.to_le_bytes(),
+        "the new session's answer"
+    );
+    // A message that the new session already had is a repeat.
+    assert_eq!(mtp.process(&pong_packet).unwrap(), []);
+    let requests: Vec<&Sent> = sent.iter().filter(|m| m.seq_no % 2 == 1).collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body, [2, 0, 0, 0]);
+    assert_eq!(requests[1].body, [3, 0, 0, 0]);
+    assert_eq!(requests[0].seq_no, 1, "numbered afresh in the new session");
+    assert!(requests[0].msg_id > old[1].msg_id);
+
+    let mut plaintext = Vec::new();
+    555i64.serialize(&mut plaintext);
+    new_session.serialize(&mut plaintext);
+    server.msg_id().serialize(&mut plaintext);
+    1i32.serialize(&mut plaintext);
+    let result = rpc_result(requests[0].msg_id, &RESULT);
+    (result.len() as i32).serialize(&mut plaintext);
+    plaintext.extend_from_slice(&result);
+    let packet = encrypt_with(&plaintext, &new_key, Side::Server, &[0; 32]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: waiting,
+            result: Ok(RESULT.to_vec())
+        }]
+    );
+    assert_eq!(mtp.pending_requests(), 1);
+    // The repeat was not acknowledged again.
+    let acks = open_as(&mtp.poll_outgoing().unwrap(), &new_key, new_session);
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acked_ids(&acks[0]).len(), 1);
+    let _ = (answered, queued);
 }

@@ -25,6 +25,7 @@ use tg_crypto::AuthKey;
 use tg_tl::mtproto::{functions, types};
 use tg_tl::{Cursor, Deserializable, Identifiable, RemoteCall, Serializable};
 
+use crate::bind;
 use crate::session::{self, Session};
 
 const MSG_CONTAINER: u32 = 0x73f1f8dc;
@@ -161,6 +162,17 @@ struct Pending {
     /// message that is sent again over a new connection keeps them, so that
     /// the server can tell that it is the same message.
     sent_as: Option<(i64, i32)>,
+    /// For `auth.bindTempAuthKey`, what the body is built from, since it
+    /// holds its own message id.
+    bind: Option<Box<Bind>>,
+}
+
+/// What a request that binds the session's key is made of.
+#[derive(Debug)]
+struct Bind {
+    perm_key: AuthKey,
+    expires_at: i32,
+    randomness: bind::BindRandomness,
 }
 
 /// The state of one session. See [the module](self).
@@ -243,6 +255,30 @@ impl Mtp {
             body,
             resends: 0,
             sent_as: None,
+            bind: None,
+        });
+        request
+    }
+
+    /// Queues `auth.bindTempAuthKey`, which binds the session's key, a
+    /// temporary one, to `perm_key` until `expires_at` in the server's Unix
+    /// time. Its result is a `Bool`.
+    ///
+    /// The request names its own message id, so it is built each time that
+    /// it is sent as a new message.
+    pub fn enqueue_bind(&mut self, perm_key: AuthKey, expires_at: i32) -> RequestId {
+        let request = RequestId(self.next_request);
+        self.next_request += 1;
+        self.queue.push_back(Pending {
+            request,
+            body: Vec::new(),
+            resends: 0,
+            sent_as: None,
+            bind: Some(Box::new(Bind {
+                perm_key,
+                expires_at,
+                randomness: bind::BindRandomness::random(),
+            })),
         });
         request
     }
@@ -320,7 +356,21 @@ impl Mtp {
             size += pending.body.len();
             let (msg_id, seq_no) = match pending.sent_as {
                 Some(sent_as) => sent_as,
-                None => (self.session.msg_ids().generate(), self.session.next_seq_no(true)),
+                None => {
+                    let msg_id = self.session.msg_ids().generate();
+                    if let Some(bind) = &pending.bind {
+                        pending.body = bind::bind_request_with(
+                            &bind.perm_key,
+                            self.session.auth_key(),
+                            self.session.session_id(),
+                            msg_id,
+                            bind.expires_at,
+                            &bind.randomness,
+                        )
+                        .to_bytes();
+                    }
+                    (msg_id, self.session.next_seq_no(true))
+                }
             };
             pending.sent_as = Some((msg_id, seq_no));
             messages.push((msg_id, seq_no, pending.body.clone()));
@@ -359,6 +409,26 @@ impl Mtp {
         unanswered.sort_by_key(|(msg_id, _)| *msg_id);
         for (_, pending) in unanswered.into_iter().rev() {
             self.queue.push_front(pending);
+        }
+    }
+
+    /// Moves to the session of `other`, such as one under a new temporary
+    /// key that was just bound, and takes what it still has to send. Every
+    /// request here that has no answer is sent again in the new session, as
+    /// a new message, so a request that the old session ran may run twice.
+    ///
+    /// `other` should have no requests waiting: they are dropped.
+    pub fn switch_to(&mut self, other: Mtp) {
+        debug_assert_eq!(other.pending_requests(), 0, "the new session has requests waiting");
+        self.session = other.session;
+        self.pending_acks = other.pending_acks;
+        self.service = other.service;
+        self.seen = other.seen;
+        self.seen_set = other.seen_set;
+        self.containers.clear();
+        self.reset_connection();
+        for pending in &mut self.queue {
+            pending.sent_as = None;
         }
     }
 

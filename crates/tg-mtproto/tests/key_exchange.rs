@@ -63,7 +63,7 @@ impl Server {
     }
 
     /// Undoes `RSA_PAD` and returns the client's inner data.
-    fn open_inner_data(&self, encrypted: &[u8]) -> types::PQInnerDataDc {
+    fn open_any_inner_data(&self, encrypted: &[u8]) -> enums::PQInnerData {
         let decrypted = BigUint::from_bytes_be(encrypted).modpow(&self.d, &self.n).to_bytes_be();
         let mut block = [0u8; 256];
         block[256 - decrypted.len()..].copy_from_slice(&decrypted);
@@ -77,10 +77,7 @@ impl Server {
         let data_with_padding: Vec<u8> = data_with_hash[..192].iter().rev().copied().collect();
         assert_eq!(data_with_hash[192..], sha256(&[&temp_key, &data_with_padding]));
 
-        match enums::PQInnerData::from_bytes(&data_with_padding).unwrap() {
-            enums::PQInnerData::Dc(inner) => inner,
-            other => panic!("unexpected inner data {other:?}"),
-        }
+        enums::PQInnerData::from_bytes(&data_with_padding).unwrap()
     }
 
     fn temp_key(&self, new_nonce: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
@@ -105,7 +102,20 @@ impl Server {
         assert_eq!(encrypted.len(), 256);
         assert_eq!(cursor.remaining(), 0);
 
-        let inner = self.open_inner_data(encrypted);
+        let inner = match self.open_any_inner_data(encrypted) {
+            enums::PQInnerData::Dc(inner) => inner,
+            // The same fields and a lifetime, which changes nothing here.
+            enums::PQInnerData::TempDc(temp) => types::PQInnerDataDc {
+                pq: temp.pq,
+                p: temp.p,
+                q: temp.q,
+                nonce: temp.nonce,
+                server_nonce: temp.server_nonce,
+                new_nonce: temp.new_nonce,
+                dc: temp.dc,
+            },
+            other => panic!("unexpected inner data {other:?}"),
+        };
         assert_eq!(inner.pq, PQ.to_be_bytes());
         assert_eq!(inner.nonce, nonce);
         assert_eq!(inner.server_nonce, self.server_nonce);
@@ -282,4 +292,61 @@ fn a_confirmation_for_another_key_is_refused() {
         authentication::finish(state, &response).err(),
         Some(Error::NewNonceHashMismatch)
     );
+}
+
+#[test]
+fn a_temporary_key_says_how_long_it_lives() {
+    let server = Server::new();
+    let keys = [server.public_key()];
+    let (request, state) = authentication::step1_with([0x11; 16]);
+    let response = server.res_pq(&request);
+    let (request, _) = (0..=255u8)
+        .find_map(|seed| {
+            let randomness = Step2Randomness {
+                temp_key: [seed; 32],
+                ..randomness()
+            };
+            authentication::step2_temp_with(&state, &response, DC, &keys, &randomness, 86_400).unwrap()
+        })
+        .unwrap();
+
+    let mut cursor = Cursor::new(&request);
+    assert_eq!(u32::deserialize(&mut cursor).unwrap(), 0xd712e4be, "req_DH_params");
+    let _nonce = <[u8; 16]>::deserialize(&mut cursor).unwrap();
+    let _server_nonce = <[u8; 16]>::deserialize(&mut cursor).unwrap();
+    let _p = cursor.read_bytes().unwrap();
+    let _q = cursor.read_bytes().unwrap();
+    let _fingerprint = i64::deserialize(&mut cursor).unwrap();
+    let encrypted = cursor.read_bytes().unwrap();
+    match server.open_any_inner_data(encrypted) {
+        enums::PQInnerData::TempDc(inner) => {
+            assert_eq!(inner.expires_in, 86_400);
+            assert_eq!(inner.dc, DC);
+            assert_eq!(inner.nonce, [0x11; 16]);
+            assert_eq!(inner.server_nonce, server.server_nonce);
+            assert_eq!(inner.new_nonce, randomness().new_nonce);
+            assert_eq!(inner.pq, PQ.to_be_bytes());
+            assert_eq!((inner.p, inner.q), (P.to_be_bytes().to_vec(), Q.to_be_bytes().to_vec()));
+        }
+        other => panic!("not a temporary key's inner data: {other:?}"),
+    }
+}
+
+#[test]
+fn a_temporary_exchange_runs_to_the_end() {
+    let server = Server::new();
+    let keys = [server.public_key()];
+    let (request, state) = authentication::step1_with([0x11; 16]);
+    let response = server.res_pq(&request);
+    let (request, state) = authentication::step2_temp_using(state, &response, DC, &keys, 3600).unwrap();
+    // The encrypted inner data is the request's last 256 bytes.
+    assert!(matches!(
+        server.open_any_inner_data(&request[request.len() - 256..]),
+        enums::PQInnerData::TempDc(inner) if inner.expires_in == 3600
+    ));
+    let (response, new_nonce) = server.server_dh_params(&request);
+    let (request, state) = authentication::step3_with(&state, &response, &B, &[0; 16], NOW).unwrap();
+    let (response, server_key) = server.dh_gen_ok(&request, &new_nonce);
+    let finished = authentication::finish(state, &response).unwrap();
+    assert_eq!(finished.auth_key.to_bytes(), server_key);
 }

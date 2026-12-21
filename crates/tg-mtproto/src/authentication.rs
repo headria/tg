@@ -12,6 +12,9 @@
 //!
 //! Each step is a function from the previous step's state and the server's
 //! response to the next request, so the caller owns the connection.
+//!
+//! [`step2_temp`] in place of [`step2`] makes a temporary key, for perfect
+//! forward secrecy: the server forgets it after a given time.
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -139,6 +142,34 @@ pub fn step2(state: Step1, response: &[u8], dc: i32) -> Result<(Vec<u8>, Step2),
 
 /// [`step2`] with other keys than Telegram's own, as a CDN's are.
 pub fn step2_using(state: Step1, response: &[u8], dc: i32, keys: &[PublicKey]) -> Result<(Vec<u8>, Step2), Error> {
+    step2_retrying(&state, response, dc, keys, None)
+}
+
+/// [`step2`] for a temporary key, which the server forgets `expires_in`
+/// seconds from now. Such a key works once it is bound to a permanent
+/// one (see [`bind`](crate::bind)).
+pub fn step2_temp(state: Step1, response: &[u8], dc: i32, expires_in: i32) -> Result<(Vec<u8>, Step2), Error> {
+    step2_temp_using(state, response, dc, rsa::telegram_keys(), expires_in)
+}
+
+/// [`step2_temp`] with other keys than Telegram's own.
+pub fn step2_temp_using(
+    state: Step1,
+    response: &[u8],
+    dc: i32,
+    keys: &[PublicKey],
+    expires_in: i32,
+) -> Result<(Vec<u8>, Step2), Error> {
+    step2_retrying(&state, response, dc, keys, Some(expires_in))
+}
+
+fn step2_retrying(
+    state: &Step1,
+    response: &[u8],
+    dc: i32,
+    keys: &[PublicKey],
+    expires_in: Option<i32>,
+) -> Result<(Vec<u8>, Step2), Error> {
     let mut padding = [0u8; 192];
     random_bytes(&mut padding);
     // The padded block is below the key's modulus for all but a few in a
@@ -149,7 +180,7 @@ pub fn step2_using(state: Step1, response: &[u8], dc: i32, keys: &[PublicKey]) -
             padding,
             temp_key: random_array(),
         };
-        if let Some(out) = step2_with(&state, response, dc, keys, &randomness)? {
+        if let Some(out) = step2_inner(state, response, dc, keys, &randomness, expires_in)? {
             return Ok(out);
         }
     }
@@ -170,6 +201,29 @@ pub fn step2_with(
     dc: i32,
     keys: &[PublicKey],
     randomness: &Step2Randomness,
+) -> Result<Option<(Vec<u8>, Step2)>, Error> {
+    step2_inner(state, response, dc, keys, randomness, None)
+}
+
+/// [`step2_temp`] with given keys and randomness, as [`step2_with`].
+pub fn step2_temp_with(
+    state: &Step1,
+    response: &[u8],
+    dc: i32,
+    keys: &[PublicKey],
+    randomness: &Step2Randomness,
+    expires_in: i32,
+) -> Result<Option<(Vec<u8>, Step2)>, Error> {
+    step2_inner(state, response, dc, keys, randomness, Some(expires_in))
+}
+
+fn step2_inner(
+    state: &Step1,
+    response: &[u8],
+    dc: i32,
+    keys: &[PublicKey],
+    randomness: &Step2Randomness,
+    expires_in: Option<i32>,
 ) -> Result<Option<(Vec<u8>, Step2)>, Error> {
     let enums::ResPQ::ResPQ(res) = enums::ResPQ::from_bytes(response)?;
     if res.nonce != state.nonce {
@@ -199,16 +253,29 @@ pub fn step2_with(
 
     let p_bytes = trim_be(p);
     let q_bytes = trim_be(q);
-    let inner: enums::PQInnerData = types::PQInnerDataDc {
-        pq: res.pq.clone(),
-        p: p_bytes.clone(),
-        q: q_bytes.clone(),
-        nonce: state.nonce,
-        server_nonce: res.server_nonce,
-        new_nonce: randomness.new_nonce,
-        dc,
-    }
-    .into();
+    let inner: enums::PQInnerData = match expires_in {
+        None => types::PQInnerDataDc {
+            pq: res.pq.clone(),
+            p: p_bytes.clone(),
+            q: q_bytes.clone(),
+            nonce: state.nonce,
+            server_nonce: res.server_nonce,
+            new_nonce: randomness.new_nonce,
+            dc,
+        }
+        .into(),
+        Some(expires_in) => types::PQInnerDataTempDc {
+            pq: res.pq.clone(),
+            p: p_bytes.clone(),
+            q: q_bytes.clone(),
+            nonce: state.nonce,
+            server_nonce: res.server_nonce,
+            new_nonce: randomness.new_nonce,
+            dc,
+            expires_in,
+        }
+        .into(),
+    };
 
     let Some(encrypted_data) = key.encrypt_with(&inner.to_bytes(), &randomness.padding, &randomness.temp_key) else {
         return Ok(None);
