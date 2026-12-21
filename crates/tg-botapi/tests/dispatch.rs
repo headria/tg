@@ -545,3 +545,106 @@ async fn a_poller_drops_what_it_holds_too() {
     poller.drop_pending().await.unwrap();
     assert_eq!(poller.next().await.unwrap().update_id, 3);
 }
+
+#[tokio::test]
+async fn commands_carry_their_descriptions_and_are_set_as_it_starts() {
+    let api = FakeApi::start(|request| match request.api_method() {
+        "getMe" => ok(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "echo_bot"})),
+        "setMyCommands" => ok(json!(true)),
+        "getUpdates" => ok(json!([])),
+        other => panic!("{other}"),
+    })
+    .await;
+    let log: Log = Arc::default();
+    let (l1, l2) = (log.clone(), log.clone());
+    let dispatcher = Dispatcher::new()
+        .on_command("start", "Start the bot", move |_, message: Message| {
+            let log = l1.clone();
+            async move {
+                record(&log, format!("start {}", message.text.unwrap()));
+                Ok(())
+            }
+        })
+        .on_command("help", "Show what it does", move |_, _| {
+            let log = l2.clone();
+            async move {
+                record(&log, "help".into());
+                Ok(())
+            }
+        })
+        .set_commands();
+    let listed: Vec<_> = dispatcher
+        .commands()
+        .iter()
+        .map(|command| (command.command.clone(), command.description.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("start".to_owned(), "Start the bot".to_owned()),
+            ("help".to_owned(), "Show what it does".to_owned())
+        ]
+    );
+    assert_eq!(dispatcher.allowed_updates(), ["message"]);
+
+    let bot = api.bot();
+    let ctx = tg_botapi::dispatcher::Context {
+        bot: bot.clone(),
+        me: Arc::new(
+            serde_json::from_value(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "echo_bot"}))
+                .unwrap(),
+        ),
+    };
+    for (id, text) in [(1, "/start now"), (2, "/help@echo_bot"), (3, "/other")] {
+        let update =
+            serde_json::from_value(json!({"update_id": id, "message": in_chat(id, chat(5, "private"), text)})).unwrap();
+        dispatcher.dispatch(&ctx, &update).await;
+    }
+    assert_eq!(*log.lock().unwrap(), ["start /start now", "help"]);
+
+    // Stopped at once: the commands are set all the same.
+    dispatcher.run_until(bot, async {}).await.unwrap();
+    let set = api
+        .requests()
+        .into_iter()
+        .find(|request| request.api_method() == "setMyCommands")
+        .expect("set");
+    assert_eq!(
+        set.json()["commands"],
+        json!([
+            {"command": "start", "description": "Start the bot"},
+            {"command": "help", "description": "Show what it does"},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn commands_are_only_set_when_asked_and_failing_is_an_error() {
+    let api = FakeApi::start(|request| match request.api_method() {
+        "getMe" => ok(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "echo_bot"})),
+        "setMyCommands" => error(400, "Bad Request: command is invalid"),
+        "getUpdates" => ok(json!([])),
+        other => panic!("{other}"),
+    })
+    .await;
+    let quiet = Dispatcher::new().on_command("start", "Start", |_, _| async { Ok(()) });
+    quiet.run_until(api.bot(), async {}).await.unwrap();
+    assert!(api
+        .requests()
+        .iter()
+        .all(|request| request.api_method() != "setMyCommands"));
+
+    let log: Log = Arc::default();
+    let errors = log.clone();
+    Dispatcher::new()
+        .on_error(move |error| record(&errors, error.to_string()))
+        .on_command("Bad Name", "Start", |_, _| async { Ok(()) })
+        .set_commands()
+        .run_until(api.bot(), async {})
+        .await
+        .unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["the Bot API refused: Bad Request: command is invalid (400)"]
+    );
+}

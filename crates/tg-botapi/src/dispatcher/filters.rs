@@ -9,9 +9,11 @@
 //! ```
 
 use std::ops::{BitAnd, BitOr, Not};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::Context;
+use crate::session::Sent;
+use crate::throttle::{Limit, Windows};
 use crate::types::*;
 
 #[cfg(feature = "regex")]
@@ -483,6 +485,43 @@ impl Searchable for PreCheckoutQuery {
 #[cfg(feature = "regex")]
 pub fn regex<T: Searchable + 'static>(pattern: Regex) -> Filter<T> {
     Filter::new(move |item: &T, _| item.searched().is_some_and(|text| pattern.is_match(text)))
+}
+
+/// Lets each sender through at most `limit.count` times in any span of
+/// `limit.per`, counting each time it lets one through; updates without a
+/// sender always pass. To drop what users send past the limit, as grammY's
+/// rate limiter does, stop the updates that it doesn't let through in an
+/// early group:
+///
+/// ```
+/// use std::time::Duration;
+/// use tg_botapi::dispatcher::{filters, Dispatcher, StopPropagation};
+/// use tg_botapi::throttle::Limit;
+///
+/// let flooding = !filters::rate_limit(Limit::new(3, Duration::from_secs(2)));
+/// Dispatcher::new()
+///     .group(-1)
+///     .on_update(flooding, |_, _| async { Err(StopPropagation.into()) })
+///     .group(0);
+///     // The handlers.
+/// ```
+///
+/// Combined with `&`, it counts only the updates that the filters before
+/// it let through.
+pub fn rate_limit<T: Sent + 'static>(limit: Limit) -> Filter<T> {
+    let senders: Mutex<Windows<i64>> = Mutex::default();
+    Filter::new(move |item: &T, _| {
+        let Some(sender) = item.sender() else { return true };
+        let now = tokio::time::Instant::now();
+        let mut senders = senders.lock().unwrap();
+        let window = senders.entry(sender);
+        let room = window.wait(limit, now).is_zero();
+        if room {
+            window.push(now);
+        }
+        senders.sweep(now, |_| limit);
+        room
+    })
 }
 
 #[cfg(test)]

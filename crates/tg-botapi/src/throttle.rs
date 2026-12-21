@@ -80,11 +80,20 @@ pub fn counts(method: &str) -> bool {
 
 /// The requests sent in a window, oldest first.
 #[derive(Default)]
-struct Window(VecDeque<Instant>);
+pub(crate) struct Window(VecDeque<Instant>);
 
 impl Window {
+    /// Counts one at `now`.
+    pub(crate) fn push(&mut self, now: Instant) {
+        self.0.push_back(now);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// How long until there is room, now that `now` has come.
-    fn wait(&mut self, limit: Limit, now: Instant) -> Duration {
+    pub(crate) fn wait(&mut self, limit: Limit, now: Instant) -> Duration {
         while self
             .0
             .front()
@@ -102,11 +111,47 @@ impl Window {
     }
 }
 
+/// Windows by key, those that emptied forgotten now and then.
+pub(crate) struct Windows<K> {
+    windows: HashMap<K, Window>,
+    /// How many there were when last swept.
+    swept_at: usize,
+}
+
+impl<K> Default for Windows<K> {
+    fn default() -> Self {
+        Self {
+            windows: HashMap::new(),
+            swept_at: 0,
+        }
+    }
+}
+
+impl<K: std::hash::Hash + Eq> Windows<K> {
+    pub(crate) fn entry(&mut self, key: K) -> &mut Window {
+        self.windows.entry(key).or_default()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.windows.len()
+    }
+
+    /// Once there are twice as many as when last swept (and over 1024),
+    /// forgets those with nothing left in their windows.
+    pub(crate) fn sweep(&mut self, now: Instant, limit: impl Fn(&K) -> Limit) {
+        if self.windows.len() > 2 * self.swept_at.max(512) {
+            self.windows.retain(|key, window| {
+                window.wait(limit(key), now);
+                !window.is_empty()
+            });
+            self.swept_at = self.windows.len();
+        }
+    }
+}
+
 struct State {
     global: Window,
-    chats: HashMap<ChatKey, Window>,
-    /// When the windows of chats were last swept for empty ones.
-    swept_at: usize,
+    chats: Windows<ChatKey>,
 }
 
 /// Limits on the messages a bot sends. See [the module](self).
@@ -143,8 +188,7 @@ impl Throttle {
             private: Limit::new(1, Duration::from_secs(1)),
             state: Mutex::new(State {
                 global: Window::default(),
-                chats: HashMap::new(),
-                swept_at: 0,
+                chats: Windows::default(),
             }),
         }
     }
@@ -188,7 +232,7 @@ impl Throttle {
         let mut wait = state.global.wait(self.global, now);
         if let Some(chat) = chat {
             let limit = self.limit(chat);
-            let window = state.chats.entry(chat.clone()).or_default();
+            let window = state.chats.entry(chat.clone());
             wait = wait.max(window.wait(limit, now));
             if wait.is_zero() {
                 window.0.push_back(now);
@@ -197,20 +241,7 @@ impl Throttle {
         if wait.is_zero() {
             state.global.0.push_back(now);
         }
-        // Forget the chats with nothing in their windows, now and then.
-        if state.chats.len() > 2 * state.swept_at.max(512) {
-            let (group, private) = (self.group, self.private);
-            state.chats.retain(|chat, window| {
-                let limit = if matches!(chat, ChatKey::Private(_)) {
-                    private
-                } else {
-                    group
-                };
-                window.wait(limit, now);
-                !window.0.is_empty()
-            });
-            state.swept_at = state.chats.len();
-        }
+        state.chats.sweep(now, |chat| self.limit(chat));
         wait
     }
 
@@ -318,7 +349,7 @@ mod tests {
         // Swept once past 1024, but each still has its request; the next
         // sweep waits until the chats double.
         assert_eq!(throttle.chats(), 1025);
-        assert_eq!(throttle.state.lock().unwrap().swept_at, 1025);
+        assert_eq!(throttle.state.lock().unwrap().chats.swept_at, 1025);
         // A second later their windows are empty, and once the chats have
         // doubled again, they are forgotten.
         for user in 10_001..=11_026 {

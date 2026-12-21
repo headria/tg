@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use crate::input_file::{self, attach_name, InputFile};
 use crate::throttle::{self as limits, ChatKey, Throttle};
-use crate::{ApiError, Error};
+use crate::types::ParseMode;
+use crate::{defaults, ApiError, Error};
 
 /// A Bot API method: its name, and what it returns.
 pub trait Method: Serialize {
@@ -34,6 +35,8 @@ struct Inner {
     timeout: Duration,
     flood_sleep_threshold: Duration,
     throttle: Option<Throttle>,
+    parse_mode: Option<String>,
+    retries: Retries,
 }
 
 impl fmt::Debug for Bot {
@@ -54,6 +57,8 @@ pub struct BotBuilder {
     timeout: Duration,
     flood_sleep_threshold: Duration,
     throttle: Option<Throttle>,
+    parse_mode: Option<String>,
+    retries: Retries,
 }
 
 impl BotBuilder {
@@ -97,6 +102,25 @@ impl BotBuilder {
         self
     }
 
+    /// The parse mode for texts and captions sent without one, or
+    /// entities, of their own: in messages, captions (an album's too),
+    /// edits, polls and gifts. Give a text empty entities to send it as it
+    /// is.
+    pub fn parse_mode(mut self, mode: ParseMode) -> Self {
+        self.parse_mode = Some(mode.into());
+        self
+    }
+
+    /// Sends a request again, up to `times` times, when the Bot API
+    /// answers with a server error (5xx) or couldn't be connected to,
+    /// waiting `delay` first and twice as long each time after. Requests
+    /// that time out aren't sent again: they may have been carried out.
+    /// None are unless set.
+    pub fn retry_server_errors(mut self, times: u32, delay: Duration) -> Self {
+        self.retries = Retries { times, delay };
+        self
+    }
+
     pub fn build(self) -> Bot {
         let http = self.client.unwrap_or_else(|| {
             reqwest::Client::builder()
@@ -113,9 +137,17 @@ impl BotBuilder {
                 timeout: self.timeout,
                 flood_sleep_threshold: self.flood_sleep_threshold,
                 throttle: self.throttle,
+                parse_mode: self.parse_mode,
+                retries: self.retries,
             }),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Retries {
+    times: u32,
+    delay: Duration,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +181,11 @@ impl Bot {
             timeout: Duration::from_secs(60),
             flood_sleep_threshold: Duration::from_secs(60),
             throttle: None,
+            parse_mode: None,
+            retries: Retries {
+                times: 0,
+                delay: Duration::from_secs(1),
+            },
         }
     }
 
@@ -165,7 +202,14 @@ impl Bot {
     /// Sends a request and reads its answer.
     pub async fn call<M: Method>(&self, method: &M) -> Result<M::Output, Error> {
         let (value, uploads) = input_file::collect(|| serde_json::to_value(method));
-        let value = value.map_err(Error::Encode)?;
+        let mut value = value.map_err(Error::Encode)?;
+        if let Some(mode) = &self.inner.parse_mode {
+            if defaults::takes_parse_mode(M::NAME) {
+                defaults::parse_mode(&mut value, mode);
+            } else if matches!(M::NAME, "sendGift" | "giftPremiumSubscription") {
+                defaults::gift_parse_mode(&mut value, mode);
+            }
+        }
         let mut files = Vec::with_capacity(uploads.len());
         for upload in uploads {
             files.push(read(upload).await?);
@@ -181,6 +225,7 @@ impl Bot {
             let chat = value.get("chat_id").and_then(ChatKey::of);
             throttle.wait(chat.as_ref()).await;
         }
+        let (mut retried, mut delay) = (0, self.inner.retries.delay);
         loop {
             let request = self.inner.http.post(&url).timeout(timeout);
             let request = if files.is_empty() {
@@ -188,7 +233,21 @@ impl Bot {
             } else {
                 request.multipart(form(&value, &files))
             };
-            let response = request.send().await.map_err(Error::http)?;
+            let retry = retried < self.inner.retries.times;
+            let response = match request.send().await {
+                Err(error) if retry && error.is_connect() => None,
+                response => Some(response.map_err(Error::http)?),
+            };
+            if response
+                .as_ref()
+                .map_or(true, |response| retry && response.status().is_server_error())
+            {
+                retried += 1;
+                tokio::time::sleep(delay).await;
+                delay *= 2;
+                continue;
+            }
+            let response = response.expect("not retried");
             let body = response.bytes().await.map_err(Error::http)?;
             let decode_error = |error| Error::Decode {
                 method: M::NAME,

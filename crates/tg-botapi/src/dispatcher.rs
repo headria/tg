@@ -146,6 +146,8 @@ pub struct Dispatcher {
     start_hooks: Vec<Hook>,
     stop_hooks: Vec<Hook>,
     conversations: Option<Conversations>,
+    commands: Vec<BotCommand>,
+    set_commands: bool,
 }
 
 impl Default for Dispatcher {
@@ -185,6 +187,8 @@ impl Dispatcher {
             start_hooks: Vec::new(),
             stop_hooks: Vec::new(),
             conversations: None,
+            commands: Vec::new(),
+            set_commands: false,
         }
     }
 
@@ -331,6 +335,32 @@ impl Dispatcher {
         on_subscription, subscription, BotSubscriptionUpdated;
         /// Users stopping a draft that the bot was streaming to them.
         on_stopped_message_generation, stopped_message_generation, MessageGenerationStopped;
+    }
+
+    /// A command, such as `"start"` for `/start`, with the description
+    /// that Telegram's command menu shows for it: a handler of messages,
+    /// as with [`filters::command`], listed in [`commands`](Self::commands).
+    pub fn on_command<H, F>(mut self, name: &str, description: &str, handler: H) -> Self
+    where
+        H: Fn(Context, Message) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.commands.push(BotCommand::new(name, description));
+        self.on_message(filters::command(&[name]), handler)
+    }
+
+    /// The commands added with [`on_command`](Self::on_command), in order,
+    /// for `setMyCommands`.
+    pub fn commands(&self) -> &[BotCommand] {
+        &self.commands
+    }
+
+    /// Sets the bot's commands to [`commands`](Self::commands) as it
+    /// starts, before the [start hooks](Self::on_start); an error goes to
+    /// [`on_error`](Self::on_error).
+    pub fn set_commands(mut self) -> Self {
+        self.set_commands = true;
+        self
     }
 
     /// Every update, of every kind.
@@ -494,6 +524,11 @@ impl Dispatcher {
     async fn start(self, ctx: &Context) -> (Intake, OnError, Vec<Hook>) {
         if let Some(conversations) = &self.conversations {
             conversations.start();
+        }
+        if self.set_commands {
+            if let Err(error) = ctx.bot.set_my_commands(self.commands.clone()).await {
+                (self.on_error)(Box::new(error));
+            }
         }
         run_hooks(&self.start_hooks, &self.on_error, ctx).await;
         let intake = Intake {

@@ -38,8 +38,10 @@
 
 mod bot;
 pub mod conversation;
+mod defaults;
 pub mod dispatcher;
 mod error;
+pub mod format;
 mod input_file;
 pub mod keyboard;
 pub mod menu;

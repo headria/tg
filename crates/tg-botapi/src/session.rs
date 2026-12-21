@@ -231,6 +231,16 @@ impl Sent for CallbackQuery {
     }
 }
 
+impl Sent for InlineQuery {
+    fn sender(&self) -> Option<i64> {
+        Some(self.from.id)
+    }
+
+    fn chat_id(&self) -> Option<i64> {
+        None
+    }
+}
+
 impl Sent for Update {
     fn sender(&self) -> Option<i64> {
         self.from().map(|user| user.id)

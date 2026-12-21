@@ -160,3 +160,70 @@ fn patterns_search_texts_data_queries_and_payloads() {
     assert!(filters::regex::<PreCheckoutQuery>(Regex::new(r"^order:\d+$").unwrap()).check(&checkout, &ctx));
     assert!(!filters::regex::<PreCheckoutQuery>(Regex::new(r"^cart:").unwrap()).check(&checkout, &ctx));
 }
+
+#[tokio::test(start_paused = true)]
+async fn rate_limits_let_each_sender_through_so_often() {
+    use std::time::Duration;
+    use tg_botapi::throttle::Limit;
+    use tg_botapi::types::{InlineQuery, Update};
+
+    let ctx = context();
+    let limit = filters::rate_limit::<Message>(Limit::new(2, Duration::from_secs(1)));
+    let from = |id: i64| message(json!({"from": user(id, "U")}));
+    let (ada, bo) = (from(5), from(6));
+    assert!(limit.check(&ada, &ctx));
+    assert!(limit.check(&ada, &ctx));
+    assert!(!limit.check(&ada, &ctx), "a third within the second");
+    assert!(limit.check(&bo, &ctx), "others have their own");
+    // Those turned away aren't counted: room again a second after the
+    // first two, for two.
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert!(!limit.check(&ada, &ctx));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(limit.check(&ada, &ctx));
+    assert!(limit.check(&ada, &ctx));
+    assert!(!limit.check(&ada, &ctx));
+
+    // Posted by a channel: its id is the sender. With no sender at all: passed.
+    let mut posted = message(json!({"sender_chat": {"id": -100, "type": "channel", "title": "C"}}));
+    posted.from = None;
+    let once = filters::rate_limit::<Message>(Limit::new(1, Duration::from_secs(1)));
+    assert!(once.check(&posted, &ctx));
+    assert!(!once.check(&posted, &ctx));
+    let update: Update = serde_json::from_value(json!({"update_id": 1})).unwrap();
+    let updates = filters::rate_limit::<Update>(Limit::new(1, Duration::from_secs(1)));
+    assert!(updates.check(&update, &ctx));
+    assert!(updates.check(&update, &ctx));
+    let query: InlineQuery =
+        serde_json::from_value(json!({"id": "i", "from": user(5, "U"), "query": "", "offset": ""})).unwrap();
+    let queries = filters::rate_limit::<InlineQuery>(Limit::new(1, Duration::from_secs(1)));
+    assert!(queries.check(&query, &ctx));
+    assert!(!queries.check(&query, &ctx));
+
+    // Combined: only what the filters before it let through is counted.
+    let commands = filters::command(&["go"]) & filters::rate_limit(Limit::new(1, Duration::from_secs(1)));
+    let text = |text: &str| message(json!({"text": text}));
+    assert!(!commands.check(&text("hello"), &ctx));
+    assert!(commands.check(&text("/go"), &ctx));
+    assert!(!commands.check(&text("/go"), &ctx));
+}
+
+#[tokio::test(start_paused = true)]
+async fn senders_who_went_quiet_are_forgotten() {
+    use std::time::Duration;
+    use tg_botapi::throttle::Limit;
+
+    let ctx = context();
+    let limit = filters::rate_limit::<Message>(Limit::new(1, Duration::from_secs(1)));
+    for id in 1..=1025 {
+        assert!(limit.check(&message(json!({"from": user(id, "U")})), &ctx));
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    // Sweeping forgets the first 1025 once their windows are empty: each
+    // may come again, and so may the newer ones, at once.
+    for id in 2000..=3100 {
+        assert!(limit.check(&message(json!({"from": user(id, "U")})), &ctx));
+    }
+    assert!(limit.check(&message(json!({"from": user(1, "U")})), &ctx));
+    assert!(!limit.check(&message(json!({"from": user(1, "U")})), &ctx));
+}
