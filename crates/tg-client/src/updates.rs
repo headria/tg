@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 use tg_tl::{enums, functions, types};
 
+use crate::peers::PeerId;
+
 /// How long an update waits for the ones before it.
 pub(crate) const GAP_TIMEOUT: Duration = Duration::from_millis(500);
 /// The server may stop sending updates without saying so. After this long
@@ -177,6 +179,32 @@ struct PendingBatch {
 
 type Users = Arc<Vec<enums::User>>;
 type Chats = Arc<Vec<enums::Chat>>;
+
+/// What [`MessageBox::recover`] is asked to fetch, gathered from the
+/// calls made since it last ran.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Recovery {
+    pub common: bool,
+    pub all_channels: bool,
+    pub channels: BTreeSet<i64>,
+}
+
+impl Recovery {
+    pub fn is_empty(&self) -> bool {
+        !self.common && !self.all_channels && self.channels.is_empty()
+    }
+
+    /// Adds a chat: a channel has updates of its own, and users and basic
+    /// groups share those outside channels.
+    pub fn add(&mut self, chat: PeerId) {
+        match chat {
+            PeerId::Channel(id) => {
+                self.channels.insert(id);
+            }
+            PeerId::User(_) | PeerId::Chat(_) => self.common = true,
+        }
+    }
+}
 
 /// See [the module](self).
 pub(crate) struct MessageBox {
@@ -686,6 +714,23 @@ impl MessageBox {
         }
     }
 
+    /// Fetches what may have been missed even without a sign of a gap:
+    /// with `common`, the updates outside channels, and the channels in
+    /// `channels` (or, with `all_channels`, every channel whose place is
+    /// known). Channels whose place isn't known are left alone.
+    pub fn recover(&mut self, recovery: &Recovery) {
+        let Some(state) = &self.state else {
+            return;
+        };
+        self.need_difference |= recovery.common;
+        if recovery.all_channels {
+            self.channel_differences.extend(state.channels.keys().copied());
+        } else {
+            // Those whose place isn't known are dropped as their turn comes.
+            self.channel_differences.extend(recovery.channels.iter().copied());
+        }
+    }
+
     /// The channel can't be asked about, as when the account left it.
     pub fn forget_channel(&mut self, id: i64) {
         self.channel_differences.remove(&id);
@@ -1179,6 +1224,66 @@ mod tests {
             }
             .into()
         );
+    }
+
+    fn recovery(common: bool, all_channels: bool, channels: &[i64]) -> Recovery {
+        Recovery {
+            common,
+            all_channels,
+            channels: channels.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn recovering_asks_for_what_it_was_told_to() {
+        let now = Instant::now();
+        let lookup = |id: i64| (id == CHANNEL).then_some(HASH);
+        assert!(Recovery::default().is_empty());
+        assert!(!recovery(false, false, &[1]).is_empty());
+        assert!(!recovery(false, true, &[]).is_empty());
+
+        let mut added = Recovery::default();
+        added.add(PeerId::Channel(CHANNEL));
+        assert_eq!(added, recovery(false, false, &[CHANNEL]));
+        added.add(PeerId::Chat(3));
+        assert_eq!(added, recovery(true, false, &[CHANNEL]));
+        let mut added = Recovery::default();
+        added.add(PeerId::User(5));
+        assert_eq!(added, recovery(true, false, &[]));
+
+        // Before the state is known, nothing.
+        let mut mbox = MessageBox::new(now);
+        mbox.recover(&recovery(true, true, &[]));
+        assert!(matches!(mbox.next_action(now, false, &lookup), Action::Wait(None)));
+
+        // Outside channels: the common difference, from where it stands.
+        let mut mbox = tracking(now);
+        mbox.recover(&recovery(true, false, &[]));
+        let Action::GetDifference(request) = mbox.next_action(now, false, &lookup) else {
+            panic!("no difference asked for");
+        };
+        assert_eq!((request.pts, request.qts), (10, 5));
+
+        // A channel whose place is known; others are left alone.
+        let mut mbox = tracking(now);
+        mbox.process(short(new_channel_message(1, 100)), now);
+        assert_eq!(ready(&mut mbox), ["c1"]);
+        mbox.recover(&recovery(false, false, &[CHANNEL + 1]));
+        assert!(is_wait(&mbox.next_action(now, false, &lookup)));
+        mbox.recover(&recovery(false, false, &[CHANNEL]));
+        let Action::GetChannelDifference(id, request) = mbox.next_action(now, false, &lookup) else {
+            panic!("no channel difference asked for");
+        };
+        assert_eq!((id, request.pts), (CHANNEL, 100));
+
+        // Every known channel.
+        let mut mbox = tracking(now);
+        mbox.process(short(new_channel_message(1, 100)), now);
+        mbox.recover(&recovery(false, true, &[]));
+        let Action::GetChannelDifference(id, _) = mbox.next_action(now, false, &lookup) else {
+            panic!("no channel difference asked for");
+        };
+        assert_eq!(id, CHANNEL);
     }
 
     #[test]

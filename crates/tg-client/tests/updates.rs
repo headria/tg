@@ -215,3 +215,124 @@ async fn a_saved_state_catches_up_on_what_was_missed() {
     // There was no need to ask where things stand.
     assert!(!dc.calls().iter().any(|call| call.is::<functions::updates::GetState>()));
 }
+
+#[tokio::test]
+async fn gaps_are_recovered_when_asked_for() {
+    let (dc, asked) = dc(Vec::new(), nearest_dc(2)).await;
+    let client = Client::connect(config(&[(2, &dc)]), signed_in_session()).await.unwrap();
+    let first = tokio::spawn({
+        let client = client.clone();
+        async move { next(&client).await }
+    });
+    eventually("the state was fetched", || {
+        dc.calls().iter().any(|call| call.is::<functions::updates::GetState>())
+    })
+    .await;
+    // Nothing shows that anything was missed, so it would wait for long.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(asked.lock().unwrap().is_empty());
+
+    client.recover_gaps();
+    assert_eq!(id_of(&first.await.unwrap()), 11);
+    assert_eq!(id_of(&next(&client).await), 12);
+    assert_eq!(*asked.lock().unwrap(), [10]);
+    assert_eq!(client.session().await.updates.unwrap().pts, 12);
+
+    // A user's chat shares the updates outside channels; asked for before
+    // anyone waits, it is fetched as the next wait starts.
+    client.recover_gaps_in(&[tg_client::PeerId::User(5)]);
+    let third = tokio::spawn({
+        let client = client.clone();
+        async move { next(&client).await }
+    });
+    assert_eq!(id_of(&third.await.unwrap()), 11);
+    assert_eq!(id_of(&next(&client).await), 12);
+    assert_eq!(*asked.lock().unwrap(), [10, 12]);
+
+    // A channel whose place isn't known asks nothing.
+    client.recover_gaps_in(&[tg_client::PeerId::Channel(77)]);
+    let waiting = tokio::spawn({
+        let client = client.clone();
+        async move { client.next_update().await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    waiting.abort();
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn recovering_everything_asks_every_known_channel_too() {
+    const CHANNEL: i64 = 77;
+    let channel_asks: Asked = Arc::default();
+    let log = channel_asks.clone();
+    let dc = FakeDc::start(2, move |call| {
+        if call.is::<functions::updates::GetDifference>() {
+            let empty = types::updates::DifferenceEmpty {
+                date: 1_700_000_000,
+                seq: 0,
+            };
+            vec![Action::Result(enums::updates::Difference::from(empty).to_bytes())]
+        } else if call.is::<functions::updates::GetChannelDifference>() {
+            let request = functions::updates::GetChannelDifference::from_bytes(&call.query).unwrap();
+            assert_eq!(
+                request.channel,
+                types::InputChannel {
+                    channel_id: CHANNEL,
+                    access_hash: 0x55
+                }
+                .into()
+            );
+            log.lock().unwrap().push(request.pts);
+            let difference = types::updates::ChannelDifference {
+                r#final: true,
+                pts: request.pts + 1,
+                timeout: None,
+                topics: None,
+                new_messages: vec![types::MessageEmpty {
+                    id: 50,
+                    peer_id: Some(types::PeerChannel { channel_id: CHANNEL }.into()),
+                }
+                .into()],
+                other_updates: Vec::new(),
+                chats: Vec::new(),
+                users: Vec::new(),
+            };
+            vec![Action::Result(
+                enums::updates::ChannelDifference::from(difference).to_bytes(),
+            )]
+        } else {
+            panic!("an unexpected request");
+        }
+    })
+    .await;
+    let mut config = config(&[(2, &dc)]);
+    config.catch_up = true;
+    let mut session = signed_in_session();
+    session.updates = Some(UpdateState {
+        pts: 10,
+        qts: 0,
+        date: 1_700_000_000,
+        seq: 0,
+        channels: [(CHANNEL, 100)].into(),
+    });
+    session.peers = vec![tg_client::CachedPeer {
+        id: tg_client::PeerId::Channel(CHANNEL),
+        kind: tg_client::PeerKind::Broadcast,
+        access_hash: Some(0x55),
+        min: false,
+        username: None,
+        other_usernames: Vec::new(),
+        phone: None,
+        name: "news".into(),
+    }];
+    let client = Client::connect(config, session).await.unwrap();
+    client.recover_gaps();
+    let update = next(&client).await;
+    let enums::Update::NewChannelMessage(new) = &update.update else {
+        panic!("not a channel message: {:?}", update.update);
+    };
+    assert!(matches!(&new.message, enums::Message::Empty(message) if message.id == 50));
+    assert_eq!(*channel_asks.lock().unwrap(), [100]);
+    assert_eq!(client.session().await.updates.unwrap().channels[&CHANNEL], 101);
+}

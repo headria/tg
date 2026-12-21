@@ -270,3 +270,34 @@ async fn signing_out_forgets_the_keys() {
     assert!(session.auth_keys.is_empty());
     assert_eq!(session.user_id, None);
 }
+
+#[tokio::test]
+async fn signing_in_wakes_a_wait_for_updates() {
+    let signed_in = Arc::new(Mutex::new(false));
+    let flag = signed_in.clone();
+    let dc = FakeDc::start(2, move |call| {
+        if call.is::<functions::updates::GetState>() {
+            return vec![state_or_unregistered(*flag.lock().unwrap())];
+        }
+        assert!(call.is::<functions::auth::ImportBotAuthorization>());
+        *flag.lock().unwrap() = true;
+        vec![Action::Result(authorization(user(42, true)))]
+    })
+    .await;
+    let client = Client::connect(config(&[(2, &dc)]), session(2, &[2])).await.unwrap();
+    // Waiting before signing in: updates aren't followed yet.
+    let waiting = tokio::spawn({
+        let client = client.clone();
+        async move { client.next_update().await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!dc.calls().iter().any(|call| call.is::<functions::updates::GetState>()));
+
+    client.bot_sign_in(BOT_TOKEN).await.unwrap();
+    // The wait starts following them at once, without an update to wake it.
+    eventually("the state was fetched", || {
+        dc.calls().iter().any(|call| call.is::<functions::updates::GetState>())
+    })
+    .await;
+    waiting.abort();
+}

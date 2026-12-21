@@ -184,7 +184,7 @@ use crate::connection::{create_auth_key, Connector};
 use crate::peers::{CachedPeer, ChatFlags, PeerCache, PeerId};
 use crate::sender::{self, ConnectionEvent, Keying, RawUpdate, SenderHandle, TempKeys};
 use crate::storage::Storage;
-use crate::updates::{Action, MessageBox, Update, UpdateState};
+use crate::updates::{Action, MessageBox, Recovery, Update, UpdateState};
 use crate::{dc, Error, SessionData};
 
 /// How many times one request is sent before its error is returned, counting
@@ -382,6 +382,11 @@ struct Inner {
     updates: Mutex<Updates>,
     /// Set when the account changes, so that [`Client::next_update`] starts over.
     restart_updates: AtomicBool,
+    /// Gaps to look for, from [`Client::recover_gaps`].
+    recovery: std::sync::Mutex<Recovery>,
+    /// Wakes [`Client::next_update`] when there is something to recover or
+    /// the updates start over.
+    updates_wake: tokio::sync::Notify,
     /// What is known about users, groups and channels. Held only briefly,
     /// never across an `await`.
     peers: std::sync::Mutex<PeerCache>,
@@ -464,6 +469,8 @@ impl Client {
                     started: false,
                 }),
                 restart_updates: AtomicBool::new(false),
+                recovery: std::sync::Mutex::default(),
+                updates_wake: tokio::sync::Notify::new(),
                 storage: std::sync::OnceLock::new(),
                 saved: Mutex::new(None),
                 cdn: Mutex::new(Cdn::default()),
@@ -629,6 +636,10 @@ impl Client {
                 self.start_updates(&mut updates.mbox).await?;
                 updates.started = true;
             }
+            let recovery = std::mem::take(&mut *self.inner.recovery.lock().expect("never poisoned"));
+            if !recovery.is_empty() {
+                updates.mbox.recover(&recovery);
+            }
             if let Some(update) = updates.mbox.pop() {
                 let mut peers = self.peers();
                 peers.extend_from(&*update.users);
@@ -674,6 +685,7 @@ impl Client {
                             self.save_update_state(&updates.mbox).await;
                         }
                         _ = sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {}
+                        () = self.inner.updates_wake.notified() => {}
                     }
                 }
             }
@@ -768,6 +780,37 @@ impl Client {
     /// The account changed: updates start over.
     pub(crate) fn restart_updates(&self) {
         self.inner.restart_updates.store(true, Ordering::SeqCst);
+        self.inner.updates_wake.notify_one();
+    }
+
+    /// Asks the server for the updates that may have been missed, as
+    /// Kurigram's `recover_gaps` does: those outside channels and those of
+    /// every channel whose place in its updates is known. They come through
+    /// [`next_update`](Self::next_update) as any others, and the place in
+    /// the updates moves on past them.
+    ///
+    /// Gaps are filled without this when they are noticed; this is for
+    /// those that leave no sign, as when updates stopped coming for a
+    /// while. Before the place in the updates is known, as before signing
+    /// in, it does nothing.
+    pub fn recover_gaps(&self) {
+        let mut recovery = self.inner.recovery.lock().expect("never poisoned");
+        recovery.common = true;
+        recovery.all_channels = true;
+        drop(recovery);
+        self.inner.updates_wake.notify_one();
+    }
+
+    /// [`recover_gaps`](Self::recover_gaps) for some chats only: a channel
+    /// (or supergroup) asks for its own updates, and a user or basic group
+    /// for those outside channels, which they share.
+    pub fn recover_gaps_in(&self, chats: &[PeerId]) {
+        let mut recovery = self.inner.recovery.lock().expect("never poisoned");
+        for chat in chats {
+            recovery.add(*chat);
+        }
+        drop(recovery);
+        self.inner.updates_wake.notify_one();
     }
 
     /// The data centre that requests go to.
