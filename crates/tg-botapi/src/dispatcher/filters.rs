@@ -14,6 +14,9 @@ use std::sync::Arc;
 use super::Context;
 use crate::types::*;
 
+#[cfg(feature = "regex")]
+pub use regex::Regex;
+
 type Test<T> = dyn Fn(&T, &Context) -> bool + Send + Sync;
 
 /// A test on an update of type `T`.
@@ -329,6 +332,157 @@ pub fn data_prefix(prefix: &str) -> Filter<CallbackQuery> {
 pub fn query_prefix(prefix: &str) -> Filter<InlineQuery> {
     let prefix = prefix.to_owned();
     Filter::new(move |query: &InlineQuery, _| query.query.starts_with(&prefix))
+}
+
+macro_rules! fields {
+    ($($(#[$doc:meta])* $name:ident: $test:ident $field:ident;)*) => {
+        $(
+            $(#[$doc])*
+            pub fn $name() -> Filter<Message> {
+                message(|m| fields!(@$test m.$field))
+            }
+        )*
+    };
+    (@some $value:expr) => { $value.is_some() };
+    (@filled $value:expr) => { !$value.is_empty() };
+    (@set $value:expr) => { $value };
+}
+
+fields! {
+    /// Sent on behalf of a channel or a group, not a user.
+    sender_chat: some sender_chat;
+    /// Quotes part of the message that it replies to.
+    quote: some quote;
+    /// Has buttons under it.
+    inline_keyboard: some reply_markup;
+    /// The sender paid Stars to send it.
+    paid_message: some paid_star_count;
+    /// Sent to a business account that the bot is connected to.
+    business: some business_connection_id;
+    /// In a channel's direct messages.
+    direct: some direct_messages_topic;
+    edited: some edit_date;
+    /// A channel's post that it forwarded on its own into its discussion
+    /// group.
+    automatic_forward: set is_automatic_forward;
+    /// A photo or video under a spoiler.
+    media_spoiler: set has_media_spoiler;
+    /// Can't be forwarded or saved.
+    protected_content: set has_protected_content;
+    /// Sent by an away or greeting message of a business account, or
+    /// scheduled: sent while the user wasn't online.
+    from_offline: set is_from_offline;
+    /// A paid post in a channel.
+    paid_post: set is_paid_post;
+    game: some game;
+    invoice: some invoice;
+    story: some story;
+    paid_media: some paid_media;
+    checklist: some checklist;
+    live_photo: some live_photo;
+    widget: some widget;
+    giveaway: some giveaway;
+    giveaway_created: some giveaway_created;
+    giveaway_winners: some giveaway_winners;
+    giveaway_completed: some giveaway_completed;
+    new_chat_title: some new_chat_title;
+    new_chat_photo: filled new_chat_photo;
+    delete_chat_photo: set delete_chat_photo;
+    group_chat_created: set group_chat_created;
+    supergroup_chat_created: set supergroup_chat_created;
+    channel_chat_created: set channel_chat_created;
+    message_auto_delete_timer_changed: some message_auto_delete_timer_changed;
+    migrate_to_chat_id: some migrate_to_chat_id;
+    migrate_from_chat_id: some migrate_from_chat_id;
+    pinned_message: some pinned_message;
+    successful_payment: some successful_payment;
+    refunded_payment: some refunded_payment;
+    users_shared: some users_shared;
+    chat_shared: some chat_shared;
+    gift: some gift;
+    unique_gift: some unique_gift;
+    connected_website: some connected_website;
+    write_access_allowed: some write_access_allowed;
+    passport_data: some passport_data;
+    proximity_alert_triggered: some proximity_alert_triggered;
+    boost_added: some boost_added;
+    chat_background_set: some chat_background_set;
+    forum_topic_created: some forum_topic_created;
+    forum_topic_edited: some forum_topic_edited;
+    forum_topic_closed: some forum_topic_closed;
+    forum_topic_reopened: some forum_topic_reopened;
+    video_chat_scheduled: some video_chat_scheduled;
+    video_chat_started: some video_chat_started;
+    video_chat_ended: some video_chat_ended;
+    video_chat_participants_invited: some video_chat_participants_invited;
+    web_app_data: some web_app_data;
+}
+
+/// Text or a caption with an entity of this kind, such as `"url"`,
+/// `"mention"`, `"hashtag"` or `"bold"`: the `type` of the Bot API's
+/// `MessageEntity`.
+pub fn entity(kind: &str) -> Filter<Message> {
+    let kind = kind.to_owned();
+    message(move |m| {
+        m.entities
+            .iter()
+            .chain(&m.caption_entities)
+            .any(|entity| entity.kind == kind)
+    })
+}
+
+/// What [`regex()`] searches in an update. With the `regex` feature.
+#[cfg(feature = "regex")]
+pub trait Searchable {
+    fn searched(&self) -> Option<&str>;
+}
+
+/// A message's text, or its caption.
+#[cfg(feature = "regex")]
+impl Searchable for Message {
+    fn searched(&self) -> Option<&str> {
+        self.text.as_deref().or(self.caption.as_deref())
+    }
+}
+
+/// A button's data.
+#[cfg(feature = "regex")]
+impl Searchable for CallbackQuery {
+    fn searched(&self) -> Option<&str> {
+        self.data.as_deref()
+    }
+}
+
+/// The query's text.
+#[cfg(feature = "regex")]
+impl Searchable for InlineQuery {
+    fn searched(&self) -> Option<&str> {
+        Some(&self.query)
+    }
+}
+
+/// The invoice payload that a payment is about to be made for.
+#[cfg(feature = "regex")]
+impl Searchable for PreCheckoutQuery {
+    fn searched(&self) -> Option<&str> {
+        Some(&self.invoice_payload)
+    }
+}
+
+/// Text that the pattern matches somewhere in, as grammY's `hears` does.
+/// Read what it caught with `pattern.captures` in the handler. With the
+/// `regex` feature.
+///
+/// ```
+/// use tg_botapi::dispatcher::filters::{self, Regex};
+/// use tg_botapi::types::{CallbackQuery, Message};
+///
+/// let greeting = filters::regex::<Message>(Regex::new(r"(?i)^(hi|hello)\b").unwrap());
+/// let votes = filters::regex::<CallbackQuery>(Regex::new(r"^vote:\d+$").unwrap());
+/// ```
+#[cfg(feature = "regex")]
+pub fn regex<T: Searchable + 'static>(pattern: Regex) -> Filter<T> {
+    Filter::new(move |item: &T, _| item.searched().is_some_and(|text| pattern.is_match(text)))
 }
 
 #[cfg(test)]

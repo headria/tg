@@ -71,6 +71,7 @@ pub struct Context {
 }
 
 type Matcher = Arc<dyn Fn(&Context, &Update) -> Option<BoxFuture> + Send + Sync>;
+type Hook = Arc<dyn Fn(Context) -> BoxFuture + Send + Sync>;
 
 /// Runs handlers for a bot's updates. See [the module](self).
 pub struct Dispatcher {
@@ -79,6 +80,8 @@ pub struct Dispatcher {
     workers: usize,
     kinds: BTreeSet<&'static str>,
     on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
+    start_hooks: Vec<Hook>,
+    stop_hooks: Vec<Hook>,
 }
 
 impl Default for Dispatcher {
@@ -113,6 +116,8 @@ impl Dispatcher {
             workers: 8,
             kinds: BTreeSet::new(),
             on_error: Arc::new(|error| eprintln!("tg-botapi: a handler failed: {error}")),
+            start_hooks: Vec::new(),
+            stop_hooks: Vec::new(),
         }
     }
 
@@ -137,6 +142,28 @@ impl Dispatcher {
     /// By default they are printed to standard error.
     pub fn on_error(mut self, on_error: impl Fn(BoxError) + Send + Sync + 'static) -> Self {
         self.on_error = Arc::new(on_error);
+        self
+    }
+
+    /// Runs once the bot knows who it is, before the first update is
+    /// fetched. Hooks run in the order they were added.
+    pub fn on_start<H, F>(mut self, hook: H) -> Self
+    where
+        H: Fn(Context) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.start_hooks.push(Arc::new(move |ctx| Box::pin(hook(ctx))));
+        self
+    }
+
+    /// Runs as [`run_until`](Self::run_until) stops, once every handler
+    /// has finished.
+    pub fn on_stop<H, F>(mut self, hook: H) -> Self
+    where
+        H: Fn(Context) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.stop_hooks.push(Arc::new(move |ctx| Box::pin(hook(ctx))));
         self
     }
 
@@ -228,31 +255,81 @@ impl Dispatcher {
     /// Fetches updates by long polling and handles them. It returns only if
     /// the bot can't find out who it is, with that error.
     pub async fn run(self, bot: Bot) -> Result<(), Error> {
+        self.run_until(bot, std::future::pending()).await
+    }
+
+    /// As [`run`](Self::run) does, until `shutdown` completes. Then it
+    /// fetches no more updates, handles those already fetched, waits for
+    /// the handlers that are running, tells the Bot API that the updates
+    /// were handled (so that they aren't sent again), runs the
+    /// [stop hooks](Self::on_stop) and returns.
+    ///
+    /// ```no_run
+    /// # async fn example(dispatcher: tg_botapi::dispatcher::Dispatcher, bot: tg_botapi::Bot) -> Result<(), tg_botapi::Error> {
+    /// dispatcher.run_until(bot, async { tokio::signal::ctrl_c().await.unwrap() }).await
+    /// # }
+    /// ```
+    pub async fn run_until(self, bot: Bot, shutdown: impl Future<Output = ()>) -> Result<(), Error> {
         let me = bot.get_me().await?;
         let ctx = Context {
             bot: bot.clone(),
             me: Arc::new(me),
         };
+        run_hooks(&self.start_hooks, &self.on_error, &ctx).await;
         let mut poller = bot.poller().allowed_updates(self.allowed_updates());
         let groups = Arc::new(self.groups);
         let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
+        let handle = |update: Update| {
+            let (groups, workers, on_error, ctx) =
+                (groups.clone(), workers.clone(), self.on_error.clone(), ctx.clone());
+            async move {
+                // With one worker, the next update waits here for the
+                // permit, so they are handled in order.
+                let permit = workers.acquire_owned().await.expect("never closed");
+                tokio::spawn(async move {
+                    dispatch(&groups, &on_error, &ctx, &update).await;
+                    drop(permit);
+                });
+            }
+        };
+        tokio::pin!(shutdown);
         loop {
-            let update = match poller.next().await {
-                Ok(update) => update,
+            // A request cut short loses nothing: updates are only handed
+            // out once fetched, and confirmed by the request after.
+            let update = tokio::select! {
+                biased;
+                () = &mut shutdown => break,
+                update = poller.next() => update,
+            };
+            match update {
+                Ok(update) => handle(update).await,
                 Err(error) => {
                     (self.on_error)(Box::new(error));
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
+                    tokio::select! {
+                        biased;
+                        () = &mut shutdown => break,
+                        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    }
                 }
-            };
-            // With one worker, the next update waits here for the permit,
-            // so they are handled in order.
-            let permit = workers.clone().acquire_owned().await.expect("never closed");
-            let (groups, on_error, ctx) = (groups.clone(), self.on_error.clone(), ctx.clone());
-            tokio::spawn(async move {
-                dispatch(&groups, &on_error, &ctx, &update).await;
-                drop(permit);
-            });
+            }
+        }
+        for update in poller.take_fetched() {
+            handle(update).await;
+        }
+        let all = u32::try_from(self.workers).unwrap_or(u32::MAX);
+        drop(workers.acquire_many(all).await.expect("never closed"));
+        if let Err(error) = poller.confirm().await {
+            (self.on_error)(Box::new(error));
+        }
+        run_hooks(&self.stop_hooks, &self.on_error, &ctx).await;
+        Ok(())
+    }
+}
+
+async fn run_hooks(hooks: &[Hook], on_error: &Arc<dyn Fn(BoxError) + Send + Sync>, ctx: &Context) {
+    for hook in hooks {
+        if let Err(error) = hook(ctx.clone()).await {
+            on_error(error);
         }
     }
 }

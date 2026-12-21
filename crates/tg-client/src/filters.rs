@@ -19,6 +19,9 @@ use crate::dispatcher::{CallbackQuery, Context, InlineQuery};
 use crate::peers::{PeerId, PeerKind};
 use crate::Message;
 
+#[cfg(feature = "regex")]
+pub use regex::Regex;
+
 type Test<T> = dyn Fn(&T, &Context) -> bool + Send + Sync;
 
 /// A test on an update of type `T`.
@@ -401,6 +404,342 @@ pub fn data_prefix(prefix: impl AsRef<[u8]>) -> Filter<CallbackQuery> {
 pub fn query_prefix(prefix: &str) -> Filter<InlineQuery> {
     let prefix = prefix.to_owned();
     Filter::new(move |query: &InlineQuery, _| query.query.starts_with(&prefix))
+}
+
+/// Media with a caption.
+pub fn caption() -> Filter<Message> {
+    Filter::new(|message: &Message, _| message.media().is_some() && !message.text().is_empty())
+}
+
+/// A photo or video that destroys itself once seen, or after a time.
+pub fn self_destruction() -> Filter<Message> {
+    media(|media| match media {
+        enums::MessageMedia::Photo(media) => media.ttl_seconds.is_some(),
+        enums::MessageMedia::Document(media) => media.ttl_seconds.is_some(),
+        _ => false,
+    })
+}
+
+/// A photo or video under a spoiler.
+pub fn media_spoiler() -> Filter<Message> {
+    media(|media| match media {
+        enums::MessageMedia::Photo(media) => media.spoiler,
+        enums::MessageMedia::Document(media) => media.spoiler,
+        _ => false,
+    })
+}
+
+pub fn game() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::Game(_)))
+}
+
+pub fn invoice() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::Invoice(_)))
+}
+
+/// A giveaway that has started.
+pub fn giveaway() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::Giveaway(_)))
+}
+
+/// A giveaway's winners.
+pub fn giveaway_winners() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::GiveawayResults(_)))
+}
+
+/// A location that is shared live, as it changes.
+pub fn live_location() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::GeoLive(_)))
+}
+
+/// A story, shared or mentioning the user.
+pub fn story() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::Story(_)))
+}
+
+/// Photos and videos that are seen once paid for in Stars.
+pub fn paid_media() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::PaidMedia(_)))
+}
+
+pub fn checklist() -> Filter<Message> {
+    media(|media| matches!(media, enums::MessageMedia::ToDo(_)))
+}
+
+/// A reply that quotes part of the message it replies to.
+pub fn quote() -> Filter<Message> {
+    raw(|m| matches!(&m.reply_to, Some(enums::MessageReplyHeader::MessageReplyHeader(header)) if header.quote))
+}
+
+/// Replaces the user's keyboard with buttons of the bot's.
+pub fn reply_keyboard() -> Filter<Message> {
+    raw(|m| matches!(m.reply_markup, Some(enums::ReplyMarkup::ReplyKeyboardMarkup(_))))
+}
+
+/// The sender paid Stars to send it.
+pub fn paid_message() -> Filter<Message> {
+    raw(|m| m.paid_message_stars.is_some())
+}
+
+/// Sent by a group or channel, not a user: a channel's posts, and messages
+/// sent as a group or as a channel.
+pub fn sender_chat() -> Filter<Message> {
+    Filter::new(|message: &Message, _| matches!(message.sender(), Some(PeerId::Chat(_) | PeerId::Channel(_))))
+}
+
+/// A channel's post that it forwarded on its own into its discussion group.
+pub fn linked_channel() -> Filter<Message> {
+    raw(|m| match (&m.fwd_from, &m.from_id) {
+        (Some(enums::MessageFwdHeader::MessageFwdHeader(header)), Some(from @ enums::Peer::Channel(_))) => {
+            header.channel_post.is_some()
+                && header.from_id.as_ref() == Some(from)
+                && matches!(m.peer_id, enums::Peer::Channel(_))
+        }
+        _ => false,
+    })
+}
+
+/// In a channel's direct messages.
+pub fn direct() -> Filter<Message> {
+    Filter::new(|message: &Message, _| {
+        let saved_peer = match &message.raw {
+            enums::Message::Message(m) => m.saved_peer_id.is_some(),
+            enums::Message::Service(m) => m.saved_peer_id.is_some(),
+            enums::Message::Empty(_) => false,
+        };
+        saved_peer && matches!(message.chat(), Some(PeerId::Channel(_)))
+    })
+}
+
+fn action(test: impl Fn(&enums::MessageAction) -> bool + Send + Sync + 'static) -> Filter<Message> {
+    Filter::new(move |message: &Message, _| message.action().is_some_and(&test))
+}
+
+/// The title changed.
+pub fn new_chat_title() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::ChatEditTitle(_)))
+}
+
+/// The photo changed.
+pub fn new_chat_photo() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::ChatEditPhoto(_)))
+}
+
+/// The photo was taken away.
+pub fn delete_chat_photo() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::ChatDeletePhoto))
+}
+
+/// A basic group was made.
+pub fn group_chat_created() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::ChatCreate(_)))
+}
+
+/// A supergroup was made.
+pub fn supergroup_chat_created() -> Filter<Message> {
+    channel_created(false)
+}
+
+/// A channel was made.
+pub fn channel_chat_created() -> Filter<Message> {
+    channel_created(true)
+}
+
+/// Both make `messageActionChannelCreate`; only the message's own flags
+/// tell them apart: a channel's posts are posts.
+fn channel_created(broadcast: bool) -> Filter<Message> {
+    Filter::new(move |message: &Message, _| match &message.raw {
+        enums::Message::Service(m) => matches!(m.action, enums::MessageAction::ChannelCreate(_)) && m.post == broadcast,
+        _ => false,
+    })
+}
+
+/// A basic group became a supergroup: the last message in the group.
+pub fn migrate_to_chat_id() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::ChatMigrateTo(_)))
+}
+
+/// A basic group became a supergroup: the first message in the supergroup.
+pub fn migrate_from_chat_id() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::ChannelMigrateFrom(_)))
+}
+
+/// A message was pinned.
+pub fn pinned_message() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::PinMessage))
+}
+
+/// A new high score in a game.
+pub fn game_high_score() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::GameScore(_)))
+}
+
+/// A video chat or live stream started.
+pub fn video_chat_started() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::GroupCall(call) if call.duration.is_none()))
+}
+
+/// A video chat or live stream ended.
+pub fn video_chat_ended() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::GroupCall(call) if call.duration.is_some()))
+}
+
+/// A video chat or live stream was scheduled.
+pub fn video_chat_scheduled() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::GroupCallScheduled(_)))
+}
+
+/// Users were invited to a video chat.
+pub fn video_chat_members_invited() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::InviteToGroupCall(_)))
+}
+
+/// An invoice was paid.
+pub fn successful_payment() -> Filter<Message> {
+    action(|action| {
+        matches!(
+            action,
+            enums::MessageAction::PaymentSent(_) | enums::MessageAction::PaymentSentMe(_)
+        )
+    })
+}
+
+/// A Premium gift code.
+pub fn gift_code() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::GiftCode(_)))
+}
+
+/// A gift, or a unique gift.
+pub fn gift() -> Filter<Message> {
+    action(|action| {
+        matches!(
+            action,
+            enums::MessageAction::StarGift(_) | enums::MessageAction::StarGiftUnique(_)
+        )
+    })
+}
+
+/// An offer to buy a unique gift, still open.
+pub fn gift_offer() -> Filter<Message> {
+    action(
+        |action| matches!(action, enums::MessageAction::StarGiftPurchaseOffer(offer) if !offer.accepted && !offer.declined),
+    )
+}
+
+/// An offer to buy a unique gift, accepted.
+pub fn gift_offer_accepted() -> Filter<Message> {
+    action(|action| matches!(action, enums::MessageAction::StarGiftPurchaseOffer(offer) if offer.accepted))
+}
+
+/// An offer to buy a unique gift, declined or expired.
+pub fn gift_offer_rejected() -> Filter<Message> {
+    action(|action| match action {
+        enums::MessageAction::StarGiftPurchaseOffer(offer) => offer.declined,
+        enums::MessageAction::StarGiftPurchaseOfferDeclined(_) => true,
+        _ => false,
+    })
+}
+
+/// Users that a user chose with a button that asks for them.
+pub fn users_shared() -> Filter<Message> {
+    shared(true)
+}
+
+/// Groups or channels that a user chose with a button that asks for them.
+pub fn chat_shared() -> Filter<Message> {
+    shared(false)
+}
+
+fn shared(users: bool) -> Filter<Message> {
+    action(move |action| match action {
+        enums::MessageAction::RequestedPeer(shared) => shared
+            .peers
+            .first()
+            .is_some_and(|peer| matches!(peer, enums::Peer::User(_)) == users),
+        enums::MessageAction::RequestedPeerSentMe(shared) => shared
+            .peers
+            .first()
+            .is_some_and(|peer| matches!(peer, enums::RequestedPeer::User(_)) == users),
+        _ => false,
+    })
+}
+
+/// Sent by a user or chat that has one of these usernames, ignoring case
+/// and `@`, as the peer cache knows them.
+pub fn from_usernames(usernames: &[&str]) -> Filter<Message> {
+    let usernames = lowered(usernames);
+    Filter::new(move |message: &Message, ctx| {
+        message
+            .sender()
+            .is_some_and(|sender| has_username(ctx, sender, &usernames))
+    })
+}
+
+/// In a chat that has one of these usernames, ignoring case and `@`, as
+/// the peer cache knows them.
+pub fn chat_usernames(usernames: &[&str]) -> Filter<Message> {
+    let usernames = lowered(usernames);
+    Filter::new(move |message: &Message, ctx| message.chat().is_some_and(|chat| has_username(ctx, chat, &usernames)))
+}
+
+fn lowered(usernames: &[&str]) -> Vec<String> {
+    usernames
+        .iter()
+        .map(|name| name.trim_start_matches('@').to_lowercase())
+        .collect()
+}
+
+fn has_username(ctx: &Context, peer: PeerId, usernames: &[String]) -> bool {
+    ctx.client.cached_peer(peer).is_some_and(|peer| {
+        peer.username
+            .iter()
+            .chain(&peer.other_usernames)
+            .any(|name| usernames.contains(&name.to_lowercase()))
+    })
+}
+
+/// What [`regex()`] searches in an update. With the `regex` feature.
+#[cfg(feature = "regex")]
+pub trait Searchable {
+    fn searched(&self) -> Option<std::borrow::Cow<'_, str>>;
+}
+
+/// A message's text or caption.
+#[cfg(feature = "regex")]
+impl Searchable for Message {
+    fn searched(&self) -> Option<std::borrow::Cow<'_, str>> {
+        Some(self.text().into())
+    }
+}
+
+/// A button's data, if it is text.
+#[cfg(feature = "regex")]
+impl Searchable for CallbackQuery {
+    fn searched(&self) -> Option<std::borrow::Cow<'_, str>> {
+        std::str::from_utf8(self.data.as_deref()?).ok().map(Into::into)
+    }
+}
+
+/// The query's text.
+#[cfg(feature = "regex")]
+impl Searchable for InlineQuery {
+    fn searched(&self) -> Option<std::borrow::Cow<'_, str>> {
+        Some(self.query.as_str().into())
+    }
+}
+
+/// Text that the pattern matches somewhere in. With the `regex` feature. Read what it caught with
+/// `pattern.captures` in the handler.
+///
+/// ```
+/// use tg_client::filters::{self, Regex};
+///
+/// let greeting = filters::regex::<tg_client::Message>(Regex::new(r"(?i)^(hi|hello)\b").unwrap());
+/// let votes = filters::regex::<tg_client::dispatcher::CallbackQuery>(Regex::new(r"^vote:\d+$").unwrap());
+/// ```
+#[cfg(feature = "regex")]
+pub fn regex<T: Searchable + 'static>(pattern: Regex) -> Filter<T> {
+    Filter::new(move |item: &T, _| item.searched().is_some_and(|text| pattern.is_match(&text)))
 }
 
 #[cfg(test)]

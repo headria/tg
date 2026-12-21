@@ -12,6 +12,8 @@ default = []
 http = ["dep:reqwest"]
 # Sessions kept in an SQLite database (`storage::SqliteStorage`).
 sqlite = ["dep:rusqlite"]
+# The `filters::regex` filter.
+regex = ["dep:regex"]
 
 [dependencies]
 tg-tl.workspace = true
@@ -20,6 +22,7 @@ tg-mtproto.workspace = true
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "socks"], optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+regex = { version = "1", optional = true }
 
 [dev-dependencies]
 flate2 = "1"

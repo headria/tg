@@ -6,12 +6,17 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# The `filters::regex` filter.
+regex = ["dep:regex"]
+
 [dependencies]
 bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "multipart", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-tokio = { version = "1", features = ["time", "fs", "sync", "rt"] }
+tokio = { version = "1", features = ["time", "fs", "sync", "rt", "macros"] }
+regex = { version = "1", optional = true }
 
 [build-dependencies]
 serde_json = "1"

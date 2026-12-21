@@ -280,3 +280,124 @@ async fn every_kind_of_update_has_its_handler() {
         ["guest", "edited business", "paid media", "boost", "managed", "stopped"]
     );
 }
+
+#[tokio::test]
+async fn a_stop_handles_what_was_fetched_and_confirms_it() {
+    let mut served = false;
+    let api = FakeApi::start(move |request| match request.api_method() {
+        "getMe" => ok(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "Echo_Bot"})),
+        "getUpdates" if !served => {
+            served = true;
+            ok(json!([
+                {"update_id": 10, "message": in_chat(1, chat(5, "private"), "a")},
+                {"update_id": 11, "message": in_chat(2, chat(5, "private"), "b")},
+                {"update_id": 12, "message": in_chat(3, chat(5, "private"), "c")},
+            ]))
+        }
+        // The confirmation finds one more, which is left for later.
+        "getUpdates" => ok(json!([{"update_id": 13, "message": in_chat(4, chat(5, "private"), "d")}])),
+        other => panic!("{other}"),
+    })
+    .await;
+    let log: Log = Arc::default();
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let (l1, l2, l3, l4, stopping) = (log.clone(), log.clone(), log.clone(), log.clone(), stop.clone());
+    let dispatcher = Dispatcher::new()
+        .sequential()
+        .on_error(move |error| record(&l4, format!("error:{error}")))
+        .on_start(move |ctx| {
+            let log = l1.clone();
+            async move {
+                record(&log, format!("start:{}", ctx.me.username.clone().unwrap_or_default()));
+                Ok(())
+            }
+        })
+        .on_message(filters::all(), move |_, message: Message| {
+            let (log, stop) = (l2.clone(), stopping.clone());
+            async move {
+                if message.message_id == 1 {
+                    stop.notify_one();
+                }
+                // The stop waits for these, the last one included.
+                if message.message_id != 2 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                record(&log, message.text.unwrap_or_default());
+                Ok(())
+            }
+        })
+        .on_stop(move |_| {
+            let log = l3.clone();
+            async move {
+                record(&log, "stop".into());
+                Err("stop hook failed".into())
+            }
+        });
+    let bot = api.bot();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        dispatcher.run_until(bot, async move { stop.notified().await }),
+    )
+    .await
+    .expect("it stops")
+    .unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["start:Echo_Bot", "a", "b", "c", "stop", "error:stop hook failed"]
+    );
+    let polls: Vec<_> = api
+        .requests()
+        .into_iter()
+        .filter(|r| r.api_method() == "getUpdates")
+        .collect();
+    assert_eq!(polls.len(), 2);
+    let confirm = polls[1].json();
+    assert_eq!(
+        (
+            confirm["offset"].clone(),
+            confirm["limit"].clone(),
+            confirm["timeout"].clone()
+        ),
+        (json!(13), json!(1), json!(0))
+    );
+    assert_eq!(confirm["allowed_updates"], json!(["message"]));
+}
+
+#[tokio::test]
+async fn a_stop_cuts_waits_short() {
+    for failing in [false, true] {
+        let api = FakeApi::start(move |request| match request.api_method() {
+            "getMe" => ok(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "Echo_Bot"})),
+            "getUpdates" if failing => error(500, "Internal Server Error"),
+            "getUpdates" => (HANG, json!(null)),
+            other => panic!("{other}"),
+        })
+        .await;
+        let stopped: Log = Arc::default();
+        let log = stopped.clone();
+        let dispatcher = Dispatcher::new()
+            .on_error(|_| {})
+            .on_message(filters::all(), |_, _| async { Ok(()) })
+            .on_stop(move |_| {
+                let log = log.clone();
+                async move {
+                    record(&log, "stop".into());
+                    Ok(())
+                }
+            });
+        let started = Instant::now();
+        dispatcher
+            .run_until(api.bot(), tokio::time::sleep(Duration::from_millis(150)))
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(700),
+            "failing {failing}: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(*stopped.lock().unwrap(), ["stop"]);
+        // Nothing was handed out, so there is nothing to confirm.
+        let polls = api.requests().iter().filter(|r| r.api_method() == "getUpdates").count();
+        assert_eq!(polls, 1, "failing {failing}");
+    }
+}

@@ -98,6 +98,10 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
+/// The status that leaves a request unanswered, as a long poll that
+/// finds nothing would until it times out.
+pub const HANG: u16 = 0;
+
 pub type Handler = Box<dyn FnMut(&Request) -> (u16, Value) + Send>;
 
 pub struct FakeApi {
@@ -122,6 +126,9 @@ impl FakeApi {
                     while let Some(request) = read_request(&mut read).await {
                         let (status, body) = (handler.lock().unwrap())(&request);
                         log.lock().unwrap().push(request);
+                        if status == HANG {
+                            std::future::pending::<()>().await;
+                        }
                         let body = body.to_string();
                         let response = format!(
                             "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",

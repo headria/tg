@@ -64,6 +64,30 @@ impl Poller {
         self.offset
     }
 
+    /// Takes the updates that were fetched but not yet handed out. They
+    /// count as handled once the next request is made, by
+    /// [`next`](Self::next) or [`confirm`](Self::confirm).
+    pub fn take_fetched(&mut self) -> Vec<Update> {
+        self.buffer.drain(..).collect()
+    }
+
+    /// Tells the Bot API that every update handed out so far was handled,
+    /// so that it doesn't send them again, for example to the next poller
+    /// after this one stops. It asks for one update without waiting, and
+    /// keeps it, unconfirmed, for [`next`](Self::next): a poller dropped
+    /// now leaves it to be fetched again.
+    pub async fn confirm(&mut self) -> Result<(), Error> {
+        let Some(offset) = self.offset else {
+            return Ok(());
+        };
+        let mut request = self.bot.get_updates().offset(offset).limit(1).timeout(0);
+        if let Some(kinds) = &self.allowed_updates {
+            request = request.allowed_updates(kinds.clone());
+        }
+        self.keep(request.await?);
+        Ok(())
+    }
+
     /// The next update, waiting for one. An error is from fetching; the
     /// next call tries again.
     pub async fn next(&mut self) -> Result<Update, Error> {
@@ -81,10 +105,15 @@ impl Poller {
             if let Some(kinds) = &self.allowed_updates {
                 request = request.allowed_updates(kinds.clone());
             }
-            for update in request.await? {
-                self.offset = Some(update.update_id + 1);
-                self.buffer.push_back(update);
-            }
+            self.keep(request.await?);
+        }
+    }
+
+    /// Updates fetched, to hand out; the next request confirms them.
+    fn keep(&mut self, updates: Vec<Update>) {
+        for update in updates {
+            self.offset = Some(update.update_id + 1);
+            self.buffer.push_back(update);
         }
     }
 }
