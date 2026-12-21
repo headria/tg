@@ -40,6 +40,7 @@ pub mod peers;
 pub mod proxy;
 pub mod secret_chat;
 mod sender;
+pub use sender::ConnectionEvent;
 mod session;
 pub mod storage;
 pub mod text;

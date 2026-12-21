@@ -182,7 +182,7 @@ pub use topics::{Topic, TopicEdit, TopicIter};
 
 use crate::connection::{create_auth_key, Connector};
 use crate::peers::{CachedPeer, PeerCache, PeerId};
-use crate::sender::{self, Keying, RawUpdate, SenderHandle, TempKeys};
+use crate::sender::{self, ConnectionEvent, Keying, RawUpdate, SenderHandle, TempKeys};
 use crate::storage::Storage;
 use crate::updates::{Action, MessageBox, Update, UpdateState};
 use crate::{dc, Error, SessionData};
@@ -192,6 +192,9 @@ use crate::{dc, Error, SessionData};
 const MAX_ATTEMPTS: usize = 5;
 /// How many updates wait to be read before new ones are dropped.
 const UPDATE_QUEUE: usize = 4096;
+/// How many connection events wait for a slow listener before the oldest
+/// are dropped.
+const CONNECTION_EVENTS: usize = 64;
 
 /// What a [`Client`] needs to know to connect.
 #[derive(Clone)]
@@ -365,6 +368,7 @@ struct Inner {
     init_prefix: Arc<[u8]>,
     state: Mutex<State>,
     updates_tx: mpsc::Sender<RawUpdate>,
+    connections: tokio::sync::broadcast::Sender<ConnectionEvent>,
     updates: Mutex<Updates>,
     /// Set when the account changes, so that [`Client::next_update`] starts over.
     restart_updates: AtomicBool,
@@ -443,6 +447,7 @@ impl Client {
                     others: HashMap::new(),
                 }),
                 updates_tx,
+                connections: tokio::sync::broadcast::channel(CONNECTION_EVENTS).0,
                 updates: Mutex::new(Updates {
                     raw: updates_rx,
                     mbox: MessageBox::new(std::time::Instant::now()),
@@ -585,6 +590,12 @@ impl Client {
                 _ => return Err(error),
             }
         }
+    }
+
+    /// Connections to data centres opening and breaking, from now on. A
+    /// listener that falls behind misses the oldest events.
+    pub fn connection_events(&self) -> tokio::sync::broadcast::Receiver<ConnectionEvent> {
+        self.inner.connections.subscribe()
     }
 
     /// Waits for the next update, in order.
@@ -1117,6 +1128,7 @@ impl Client {
             inner.config.ping_interval,
             inner.init_prefix.clone(),
             inner.updates_tx.clone(),
+            inner.connections.clone(),
         ))
     }
 }

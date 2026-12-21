@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{interval_at, sleep, sleep_until, timeout, Instant, MissedTickBehavior};
 
@@ -58,6 +58,16 @@ pub(crate) enum RawUpdate {
     /// The server started a new session, and may have dropped updates that
     /// it had queued for the old one.
     NewSession,
+}
+
+/// A connection to a data centre opening or breaking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionEvent {
+    /// A connection is up: the first one, or one that replaced a broken one.
+    Connected { dc_id: i32 },
+    /// The connection broke. A new one is being opened, unless the client
+    /// gave up on the data centre.
+    Disconnected { dc_id: i32 },
 }
 
 struct Request {
@@ -260,6 +270,7 @@ pub(crate) fn spawn(
     ping_interval: Duration,
     init_prefix: Arc<[u8]>,
     updates: mpsc::Sender<RawUpdate>,
+    connections: broadcast::Sender<ConnectionEvent>,
 ) -> SenderHandle {
     let (requests_tx, requests) = mpsc::unbounded_channel();
     let (mtp, temp) = match keying {
@@ -285,6 +296,7 @@ pub(crate) fn spawn(
         init_prefix,
         inited: false,
         updates,
+        connections,
         ping: None,
         failures: 0,
         next_poll: Instant::now(),
@@ -301,6 +313,7 @@ pub(crate) fn spawn(
         sender.temp_keys = Some(keys);
         sender.use_bound(bound);
     }
+    sender.tell(ConnectionEvent::Connected { dc_id });
     SenderHandle {
         requests: requests_tx,
         temp_key_id,
@@ -326,6 +339,8 @@ struct Sender {
     /// Whether the server has accepted `initConnection` on this connection.
     inited: bool,
     updates: mpsc::Sender<RawUpdate>,
+    /// Where connections opening and breaking are told.
+    connections: broadcast::Sender<ConnectionEvent>,
     /// The ping that has no pong yet.
     ping: Option<RequestId>,
     /// Connection failures since the last packet that was understood.
@@ -352,6 +367,12 @@ struct Sender {
 }
 
 impl Sender {
+    /// Tells whoever listens that a connection opened or broke.
+    fn tell(&self, event: ConnectionEvent) {
+        // Nobody may be listening.
+        let _ = self.connections.send(event);
+    }
+
     async fn run(mut self) {
         let mut pings = interval_at(Instant::now() + self.ping_interval, self.ping_interval);
         pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -359,27 +380,33 @@ impl Sender {
             match self.step(&mut pings).await {
                 Ok(true) if std::mem::take(&mut self.unbound) => {
                     let error = Error::Unexpected("the server says that the temporary key is not bound");
+                    self.tell(ConnectionEvent::Disconnected { dc_id: self.dc_id });
                     if let Err(error) = self.renew_now(error).await {
                         self.fail_all(error);
                         return;
                     }
+                    self.tell(ConnectionEvent::Connected { dc_id: self.dc_id });
                     pings.reset();
                 }
                 Ok(true) => {}
                 Ok(false) => return,
                 // The server forgot the temporary key, as it may at any time.
                 Err(error @ Error::Transport(transport::Error::Status(-404))) if self.temp_keys.is_some() => {
+                    self.tell(ConnectionEvent::Disconnected { dc_id: self.dc_id });
                     if let Err(error) = self.renew_now(error).await {
                         self.fail_all(error);
                         return;
                     }
+                    self.tell(ConnectionEvent::Connected { dc_id: self.dc_id });
                     pings.reset();
                 }
                 Err(error) => {
+                    self.tell(ConnectionEvent::Disconnected { dc_id: self.dc_id });
                     if let Err(error) = self.reconnect(error).await {
                         self.fail_all(error);
                         return;
                     }
+                    self.tell(ConnectionEvent::Connected { dc_id: self.dc_id });
                     pings.reset();
                 }
             }

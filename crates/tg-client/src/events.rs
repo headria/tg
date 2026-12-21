@@ -5,7 +5,7 @@ use tg_tl::{enums, types};
 
 use crate::client::Member;
 use crate::peers::PeerId;
-use crate::{InviteLink, Message, PollResults, Reaction, ReactionCount, UserStatus};
+use crate::{EphemeralMessage, InviteLink, Message, PollResults, Reaction, ReactionCount, UserStatus};
 
 /// Someone joined, left, was promoted, restricted or banned in a group or
 /// channel that the bot is in, or the bot itself was.
@@ -302,6 +302,236 @@ pub(crate) fn event_of(update: &enums::Update) -> Option<crate::dispatcher::Even
             user: PeerId::User(update.user_id),
             payload: update.payload.clone(),
         }),
+        enums::Update::NewScheduledMessage(update) => {
+            if matches!(update.message, enums::Message::Empty(_)) {
+                return None;
+            }
+            Event::ScheduledMessage(Message::from(update.message.clone()))
+        }
+        enums::Update::NewEphemeralMessage(update) => {
+            Event::EphemeralMessage(EphemeralMessage::from_raw(&update.message))
+        }
+        enums::Update::EditEphemeralMessage(update) => {
+            Event::EditedEphemeralMessage(EphemeralMessage::from_raw(&update.message))
+        }
+        enums::Update::DeleteEphemeralMessages(update) => Event::DeletedEphemeralMessages(DeletedEphemeralMessages {
+            chat: PeerId::from_peer(&update.peer),
+            ids: update.ids.clone(),
+        }),
+        enums::Update::EphemeralBotCallbackQuery(update) => Event::EphemeralCallbackQuery(EphemeralCallbackQuery {
+            id: update.query_id,
+            user: PeerId::User(update.user_id),
+            chat: update.peer.as_ref().map(PeerId::from_peer),
+            message_id: update.msg_id,
+            data: update.data.clone(),
+            chat_instance: update.chat_instance,
+            message: EphemeralMessage::from_raw(&update.message),
+        }),
+        enums::Update::BusinessBotCallbackQuery(update) => Event::BusinessCallbackQuery(BusinessCallbackQuery {
+            id: update.query_id,
+            user: PeerId::User(update.user_id),
+            connection_id: update.connection_id.clone(),
+            message: Message::from(update.message.clone()),
+            reply_to: update.reply_to_message.clone().map(Message::from),
+            data: update.data.clone(),
+            chat_instance: update.chat_instance,
+        }),
+        enums::Update::BotGuestChatQuery(update) => Event::GuestQuery(GuestQuery {
+            id: update.query_id,
+            message: Message::from(update.message.clone()),
+            references: update
+                .reference_messages
+                .iter()
+                .flatten()
+                .cloned()
+                .map(Message::from)
+                .collect(),
+        }),
+        enums::Update::ManagedBot(update) => Event::ManagedBot(ManagedBot {
+            owner: PeerId::User(update.user_id),
+            bot: PeerId::User(update.bot_id),
+        }),
+        enums::Update::BotWidgetQuery(update) => Event::WidgetQuery(WidgetQuery {
+            id: update.query_id,
+            kind: update.query_type.clone(),
+            user: PeerId::User(update.user_id),
+            source: WidgetSource::Message {
+                chat: PeerId::from_peer(&update.peer),
+                message_id: update.msg_id,
+                chat_instance: update.chat_instance,
+                chat_type: update.chat_type.clone(),
+            },
+            data: update.data.clone(),
+            widget_id: update.widget_id,
+            wallet_card: update.wallet_card.clone(),
+        }),
+        enums::Update::InlineBotWidgetQuery(update) => Event::WidgetQuery(WidgetQuery {
+            id: update.query_id,
+            kind: update.query_type.clone(),
+            user: PeerId::User(update.user_id),
+            source: WidgetSource::Inline {
+                inline_message_id: update.inline_message_id.clone(),
+                chat_instance: update.chat_instance,
+                chat_type: update.chat_type.clone(),
+            },
+            data: update.data.clone(),
+            widget_id: update.widget_id,
+            wallet_card: update.wallet_card.clone(),
+        }),
+        enums::Update::BotProfileWidgetQuery(update) => Event::WidgetQuery(WidgetQuery {
+            id: update.query_id,
+            kind: update.query_type.clone(),
+            user: PeerId::User(update.user_id),
+            source: WidgetSource::Profile,
+            data: update.data.clone(),
+            widget_id: None,
+            wallet_card: update.wallet_card.clone(),
+        }),
+        enums::Update::BotWidgetCopyQuery(update) => Event::SharedWidgetQuery(WidgetQuery {
+            id: update.query_id,
+            kind: update.query_type.clone(),
+            user: PeerId::User(update.user_id),
+            source: WidgetSource::Shared,
+            data: update.data.clone(),
+            widget_id: Some(update.widget_id),
+            wallet_card: update.wallet_card.clone(),
+        }),
+        enums::Update::UserTyping(update) => stopped(
+            PeerId::User(update.user_id),
+            PeerId::User(update.user_id),
+            update.top_msg_id,
+            &update.action,
+        )?,
+        enums::Update::ChatUserTyping(update) => stopped(
+            PeerId::Chat(update.chat_id),
+            PeerId::from_peer(&update.from_id),
+            None,
+            &update.action,
+        )?,
+        enums::Update::ChannelUserTyping(update) => stopped(
+            PeerId::Channel(update.channel_id),
+            PeerId::from_peer(&update.from_id),
+            update.top_msg_id,
+            &update.action,
+        )?,
         _ => return None,
     })
+}
+
+/// A user stopping the draft that a bot was streaming to them, out of a
+/// typing update; other typing is no event.
+fn stopped(
+    chat: PeerId,
+    user: PeerId,
+    topic: Option<i32>,
+    action: &enums::SendMessageAction,
+) -> Option<crate::dispatcher::Event> {
+    match action {
+        enums::SendMessageAction::SendMessageStopDraftAction(stop) => {
+            Some(crate::dispatcher::Event::StoppedGeneration(StoppedGeneration {
+                chat,
+                user,
+                topic,
+                random_id: stop.random_id,
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Ephemeral messages that were deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedEphemeralMessages {
+    pub chat: PeerId,
+    pub ids: Vec<i32>,
+}
+
+/// A button pressed under an ephemeral message that the bot sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EphemeralCallbackQuery {
+    pub id: i64,
+    pub user: PeerId,
+    /// None in the bot's own chat with the user.
+    pub chat: Option<PeerId>,
+    pub message_id: i32,
+    pub data: Vec<u8>,
+    pub chat_instance: Option<i64>,
+    pub message: EphemeralMessage,
+}
+
+/// A button pressed under a message in a chat of a business account that
+/// the bot manages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BusinessCallbackQuery {
+    pub id: i64,
+    pub user: PeerId,
+    pub connection_id: String,
+    pub message: Message,
+    pub reply_to: Option<Message>,
+    pub data: Option<Vec<u8>>,
+    pub chat_instance: i64,
+}
+
+/// A message to the bot in a chat that it was asked into as a guest, to
+/// answer with
+/// [`Client::answer_guest_chat_query`](crate::Client::answer_guest_chat_query).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuestQuery {
+    pub id: i64,
+    pub message: Message,
+    /// The messages it refers to.
+    pub references: Vec<Message>,
+}
+
+/// A user made a bot that this bot manages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedBot {
+    pub owner: PeerId,
+    pub bot: PeerId,
+}
+
+/// Where a widget that a user acted on is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WidgetSource {
+    /// Under a message the bot sent.
+    Message {
+        chat: PeerId,
+        message_id: i32,
+        chat_instance: i64,
+        chat_type: String,
+    },
+    /// Under an inline message.
+    Inline {
+        inline_message_id: enums::InputBotInlineMessageID,
+        chat_instance: i64,
+        chat_type: String,
+    },
+    /// On the bot's profile.
+    Profile,
+    /// A copy of a widget that a user shared.
+    Shared,
+}
+
+/// A user acting on one of the bot's widgets: asking for its data, to sign
+/// something or reporting a sent transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WidgetQuery {
+    pub id: i64,
+    pub kind: enums::WidgetQueryType,
+    pub user: PeerId,
+    pub source: WidgetSource,
+    pub data: Vec<u8>,
+    pub widget_id: Option<i64>,
+    pub wallet_card: Option<enums::wallet::Card>,
+}
+
+/// A user stopped the draft that the bot was streaming to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedGeneration {
+    pub chat: PeerId,
+    pub user: PeerId,
+    /// The forum topic it was in.
+    pub topic: Option<i32>,
+    /// The draft's id, as the bot gave it.
+    pub random_id: i64,
 }

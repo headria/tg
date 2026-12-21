@@ -40,14 +40,16 @@ use std::time::Duration;
 use tg_tl::{enums, types};
 
 pub use crate::events::{
-    BotStopped, BusinessConnection, BusinessMessage, ChatBoost, ChatMemberUpdate, DeletedBusinessMessages,
-    MessageReaction, MessageReactionCount, PaidMediaPurchase, PollAnswer, PollUpdate, UserStatusUpdate,
+    BotStopped, BusinessCallbackQuery, BusinessConnection, BusinessMessage, ChatBoost, ChatMemberUpdate,
+    DeletedBusinessMessages, DeletedEphemeralMessages, EphemeralCallbackQuery, GuestQuery, ManagedBot, MessageReaction,
+    MessageReactionCount, PaidMediaPurchase, PollAnswer, PollUpdate, StoppedGeneration, UserStatusUpdate, WidgetQuery,
+    WidgetSource,
 };
 use crate::filters::Filter;
 use crate::peers::PeerId;
 use crate::{
-    CallbackAnswer, Client, Error, InlineAnswer, InlineArticle, InputMessage, InviteLink, Message, OrderInfo,
-    ShippingAddress, ShippingOption, Story, Update,
+    CallbackAnswer, Client, ConnectionEvent, EphemeralMessage, Error, InlineAnswer, InlineArticle, InputMessage,
+    InviteLink, Message, OrderInfo, ShippingAddress, ShippingOption, Story, Update,
 };
 
 /// What a handler may fail with.
@@ -275,6 +277,19 @@ pub enum Event {
     DeletedBusinessMessages(DeletedBusinessMessages),
     ChatBoost(ChatBoost),
     PaidMediaPurchase(PaidMediaPurchase),
+    /// A message scheduled in a chat, by this account or another session of it.
+    ScheduledMessage(Message),
+    EphemeralMessage(EphemeralMessage),
+    EditedEphemeralMessage(EphemeralMessage),
+    DeletedEphemeralMessages(DeletedEphemeralMessages),
+    EphemeralCallbackQuery(EphemeralCallbackQuery),
+    BusinessCallbackQuery(BusinessCallbackQuery),
+    GuestQuery(GuestQuery),
+    ManagedBot(ManagedBot),
+    WidgetQuery(WidgetQuery),
+    /// A query from a copy of a widget that a user shared.
+    SharedWidgetQuery(WidgetQuery),
+    StoppedGeneration(StoppedGeneration),
     /// Anything else: see [`Dispatcher::on_raw`].
     Other,
 }
@@ -394,7 +409,16 @@ pub struct Dispatcher {
     group: i32,
     workers: usize,
     on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
+    on_start: Vec<Hook>,
+    on_stop: Vec<Hook>,
+    on_connect: Vec<ConnectionHook>,
+    on_disconnect: Vec<ConnectionHook>,
 }
+
+/// Something to run when the dispatcher starts or stops.
+type Hook = Arc<dyn Fn(Context) -> BoxFuture + Send + Sync>;
+/// Something to run when a connection to a data centre opens or breaks.
+type ConnectionHook = Arc<dyn Fn(Context, i32) -> BoxFuture + Send + Sync>;
 
 impl Default for Dispatcher {
     fn default() -> Self {
@@ -443,7 +467,58 @@ impl Dispatcher {
             group: 0,
             workers: 8,
             on_error: Arc::new(|error| eprintln!("tg-client: a handler failed: {error}")),
+            on_start: Vec::new(),
+            on_stop: Vec::new(),
+            on_connect: Vec::new(),
+            on_disconnect: Vec::new(),
         }
+    }
+
+    /// Runs once the dispatcher knows who it runs as, before the first
+    /// update. The client is connected by then.
+    pub fn on_start<H, F>(mut self, hook: H) -> Self
+    where
+        H: Fn(Context) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.on_start.push(Arc::new(move |ctx| Box::pin(hook(ctx))));
+        self
+    }
+
+    /// Runs when [`run_until`](Self::run_until) stops, once the handlers
+    /// that were running have finished.
+    pub fn on_stop<H, F>(mut self, hook: H) -> Self
+    where
+        H: Fn(Context) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.on_stop.push(Arc::new(move |ctx| Box::pin(hook(ctx))));
+        self
+    }
+
+    /// Runs when a connection to a data centre opens again after it broke,
+    /// or a new one opens, while the dispatcher runs; with the data
+    /// centre's id.
+    pub fn on_connect<H, F>(mut self, hook: H) -> Self
+    where
+        H: Fn(Context, i32) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.on_connect
+            .push(Arc::new(move |ctx, dc_id| Box::pin(hook(ctx, dc_id))));
+        self
+    }
+
+    /// Runs when a connection to a data centre breaks, with its id. The
+    /// client opens a new one by itself.
+    pub fn on_disconnect<H, F>(mut self, hook: H) -> Self
+    where
+        H: Fn(Context, i32) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.on_disconnect
+            .push(Arc::new(move |ctx, dc_id| Box::pin(hook(ctx, dc_id))));
+        self
     }
 
     /// Handlers added from now on go in this group.
@@ -711,6 +786,85 @@ impl Dispatcher {
         PaidMediaPurchase
     );
 
+    filtered_handler!(
+        /// Messages scheduled in chats, by this account or another session of it.
+        on_scheduled_message,
+        ScheduledMessage,
+        Message
+    );
+
+    filtered_handler!(
+        /// Ephemeral messages: shown to one user only, and not kept in the chat.
+        on_ephemeral_message,
+        EphemeralMessage,
+        EphemeralMessage
+    );
+
+    filtered_handler!(
+        /// Ephemeral messages that were edited.
+        on_edited_ephemeral_message,
+        EditedEphemeralMessage,
+        EphemeralMessage
+    );
+
+    handler!(
+        /// Ephemeral messages that were deleted.
+        on_deleted_ephemeral_messages,
+        DeletedEphemeralMessages,
+        DeletedEphemeralMessages
+    );
+
+    filtered_handler!(
+        /// Buttons pressed under the bot's ephemeral messages.
+        on_ephemeral_callback_query,
+        EphemeralCallbackQuery,
+        EphemeralCallbackQuery
+    );
+
+    filtered_handler!(
+        /// Buttons pressed under messages in chats of business accounts
+        /// that the bot manages.
+        on_business_callback_query,
+        BusinessCallbackQuery,
+        BusinessCallbackQuery
+    );
+
+    filtered_handler!(
+        /// Messages to the bot in chats that it was asked into as a guest.
+        on_guest_message,
+        GuestQuery,
+        GuestQuery
+    );
+
+    handler!(
+        /// Users making bots that this bot manages.
+        on_managed_bot,
+        ManagedBot,
+        ManagedBot
+    );
+
+    filtered_handler!(
+        /// Users acting on the bot's widgets: under its messages, under
+        /// inline messages and on its profile.
+        on_widget_query,
+        WidgetQuery,
+        WidgetQuery
+    );
+
+    filtered_handler!(
+        /// Users acting on copies of the bot's widgets that someone shared.
+        on_shared_widget_query,
+        SharedWidgetQuery,
+        WidgetQuery
+    );
+
+    handler!(
+        /// Users stopping a draft that the bot was streaming to them.
+        on_stopped_message_generation,
+        StoppedGeneration,
+        StoppedGeneration
+    );
+
     /// Every update, as Telegram sent it.
     pub fn on_raw<H, F>(self, handler: H) -> Self
     where
@@ -727,9 +881,17 @@ impl Dispatcher {
         dispatch(&self.groups, &self.on_error, ctx, update).await;
     }
 
-    /// Reads the client's updates and handles them, until reading fails for
-    /// good: it returns only if the account can't be found out.
+    /// Reads the client's updates and handles them, for good: it returns
+    /// only if the account can't be found out.
     pub async fn run(self, client: Client) -> Result<(), Error> {
+        self.run_until(client, std::future::pending()).await
+    }
+
+    /// [`run`](Self::run) until `shutdown` completes. Then no more updates
+    /// are read, the handlers that are running finish, and the
+    /// [`on_stop`](Self::on_stop) hooks run.
+    pub async fn run_until(self, client: Client, shutdown: impl Future<Output = ()>) -> Result<(), Error> {
+        let mut connections = client.connection_events();
         let me = client.get_me().await?;
         let me = match &me {
             enums::User::User(user) => Me {
@@ -747,10 +909,41 @@ impl Dispatcher {
             client: client.clone(),
             me: Arc::new(me),
         };
+        for hook in &self.on_start {
+            if let Err(error) = hook(ctx.clone()).await {
+                (self.on_error)(error);
+            }
+        }
+        // Connection hooks run on a task of their own, so that reading
+        // updates is never interrupted for them.
+        let watcher = (!self.on_connect.is_empty() || !self.on_disconnect.is_empty()).then(|| {
+            let (on_connect, on_disconnect) = (self.on_connect.clone(), self.on_disconnect.clone());
+            let (on_error, ctx) = (self.on_error.clone(), ctx.clone());
+            AbortOnDrop(tokio::spawn(async move {
+                loop {
+                    let (hooks, dc_id) = match connections.recv().await {
+                        Ok(ConnectionEvent::Connected { dc_id }) => (&on_connect, dc_id),
+                        Ok(ConnectionEvent::Disconnected { dc_id }) => (&on_disconnect, dc_id),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    };
+                    for hook in hooks {
+                        if let Err(error) = hook(ctx.clone(), dc_id).await {
+                            on_error(error);
+                        }
+                    }
+                }
+            }))
+        });
         let groups = Arc::new(self.groups);
         let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
+        let mut shutdown = std::pin::pin!(shutdown);
         loop {
-            let update = match client.next_update().await {
+            let update = tokio::select! {
+                () = &mut shutdown => break,
+                update = client.next_update() => update,
+            };
+            let update = match update {
                 Ok(update) => update,
                 Err(error) => {
                     (self.on_error)(Box::new(error));
@@ -767,6 +960,24 @@ impl Dispatcher {
                 drop(permit);
             });
         }
+        drop(watcher);
+        // Every permit back means that every handler finished.
+        let _all = workers.acquire_many(self.workers as u32).await.expect("never closed");
+        for hook in &self.on_stop {
+            if let Err(error) = hook(ctx.clone()).await {
+                (self.on_error)(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Stops a task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

@@ -637,3 +637,122 @@ async fn workers_handle_updates_at_the_same_time() {
     eventually("both were handled", || log.lock().unwrap().len() == 2).await;
     running.abort();
 }
+
+fn push(log: &Log, entry: impl Into<String>) {
+    log.lock().unwrap().push(entry.into());
+}
+
+#[tokio::test]
+async fn hooks_run_at_start_stop_and_around_broken_connections() {
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dc = FakeDc::start(2, {
+        let closed = closed.clone();
+        move |call| {
+            if call.is::<functions::users::GetUsers>() {
+                vec![Action::Result(vec![bot_user(ME, "Echo_Bot")].to_bytes())]
+            } else if call.is::<functions::updates::GetState>() {
+                vec![Action::Result(state())]
+            } else if call.is::<functions::help::GetConfig>() && !closed.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                // Once: the connection breaks, and the request goes again on a new one.
+                vec![Action::Close]
+            } else if call.is::<functions::help::GetConfig>() {
+                vec![Action::Result(nearest_dc(2))]
+            } else {
+                let slow = new_message(message(11, user_peer(5), "slow", from(5)), 11);
+                vec![Action::Push(short(slow)), Action::Result(nearest_dc(2))]
+            }
+        }
+    })
+    .await;
+    let mut session = session(2, &[2]);
+    session.user_id = Some(ME);
+    session.bot = true;
+    let client = Client::connect(config(&[(2, &dc)]), session).await.unwrap();
+
+    let log: Log = Arc::default();
+    let (l1, l2, l3, l4, l5) = (log.clone(), log.clone(), log.clone(), log.clone(), log.clone());
+    let dispatcher = Dispatcher::new()
+        .on_start(move |ctx| {
+            let log = l1.clone();
+            async move {
+                push(&log, format!("start as {}", ctx.me.id));
+                Ok(())
+            }
+        })
+        .on_connect(move |_, dc_id| {
+            let log = l2.clone();
+            async move {
+                push(&log, format!("connect {dc_id}"));
+                Ok(())
+            }
+        })
+        .on_disconnect(move |_, dc_id| {
+            let log = l3.clone();
+            async move {
+                push(&log, format!("disconnect {dc_id}"));
+                Ok(())
+            }
+        })
+        .on_message(filters::all(), move |_, message: Message| {
+            let log = l4.clone();
+            async move {
+                push(&log, format!("handling {}", message.text()));
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                push(&log, "handled");
+                Ok(())
+            }
+        })
+        .on_stop(move |_| {
+            let log = l5.clone();
+            async move {
+                push(&log, "stop");
+                Ok(())
+            }
+        });
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn({
+        let client = client.clone();
+        async move {
+            dispatcher
+                .run_until(client, async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        }
+    });
+    eventually("the state was fetched", || {
+        dc.calls().iter().any(|call| call.is::<functions::updates::GetState>())
+    })
+    .await;
+    assert_eq!(*log.lock().unwrap(), ["start as 1000"]);
+
+    // Its answer isn't a config: only the broken connection matters.
+    client
+        .invoke_serialized(functions::help::GetConfig {}.to_bytes())
+        .await
+        .unwrap();
+    eventually("the hooks heard of the new connection", || {
+        log.lock().unwrap().len() == 3
+    })
+    .await;
+    assert_eq!(*log.lock().unwrap(), ["start as 1000", "disconnect 2", "connect 2"]);
+
+    client.invoke(&functions::help::GetNearestDc {}).await.unwrap();
+    eventually("the handler started", || log.lock().unwrap().len() == 4).await;
+    stop.send(()).unwrap();
+    running.await.unwrap();
+    // The handler that was running finished before the stop hook ran.
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "start as 1000",
+            "disconnect 2",
+            "connect 2",
+            "handling slow",
+            "handled",
+            "stop"
+        ]
+    );
+}
