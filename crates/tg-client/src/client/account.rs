@@ -46,6 +46,27 @@ pub struct Session {
     pub region: String,
 }
 
+impl Session {
+    pub(super) fn from_raw(session: &types::Authorization) -> Self {
+        Self {
+            hash: session.hash,
+            current: session.current,
+            device_model: session.device_model.clone(),
+            platform: session.platform.clone(),
+            system_version: session.system_version.clone(),
+            app_name: session.app_name.clone(),
+            app_version: session.app_version.clone(),
+            official_app: session.official_app,
+            password_pending: session.password_pending,
+            created: session.date_created,
+            active: session.date_active,
+            ip: session.ip.clone(),
+            country: session.country.clone(),
+            region: session.region.clone(),
+        }
+    }
+}
+
 fn error_of(error: SignInError) -> Error {
     match error {
         SignInError::Other(error) => error,
@@ -182,22 +203,7 @@ impl Client {
         Ok(answer
             .authorizations
             .iter()
-            .map(|enums::Authorization::Authorization(session)| Session {
-                hash: session.hash,
-                current: session.current,
-                device_model: session.device_model.clone(),
-                platform: session.platform.clone(),
-                system_version: session.system_version.clone(),
-                app_name: session.app_name.clone(),
-                app_version: session.app_version.clone(),
-                official_app: session.official_app,
-                password_pending: session.password_pending,
-                created: session.date_created,
-                active: session.date_active,
-                ip: session.ip.clone(),
-                country: session.country.clone(),
-                region: session.region.clone(),
-            })
+            .map(|enums::Authorization::Authorization(session)| Session::from_raw(session))
             .collect())
     }
 

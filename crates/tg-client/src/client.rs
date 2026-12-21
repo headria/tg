@@ -95,6 +95,8 @@ pub use story_more::{
     AlbumEdit, ContactPhoto, FoundStories, LatestStory, LiveStory, StoryAlbum, StoryInteraction, StoryInteractions,
     StorySearch,
 };
+mod auth_help;
+pub use auth_help::{login_token_of, AppUpdate, Country, DeepLinkInfo, LangPack, LangString, NearestDc, UserNote};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

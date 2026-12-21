@@ -9,7 +9,7 @@ use tg_tl::{enums, functions};
 
 use super::messages::{geo_point, updates_of};
 use super::stickers::by_name;
-use super::Client;
+use super::{Client, Takeout};
 use crate::peers::{CachedPeer, PeerId};
 use crate::Error;
 
@@ -184,13 +184,6 @@ impl Client {
             .zip(answer.dates)
             .map(|(chat, last_active)| InactiveChat { chat, last_active })
             .collect())
-    }
-
-    /// The channels and supergroups that this account left, from `offset`.
-    pub async fn left_channels(&self, offset: i32) -> Result<Vec<enums::Chat>, Error> {
-        Ok(chats_in(
-            self.invoke(&functions::channels::GetLeftChannels { offset }).await?,
-        ))
     }
 
     /// Who wrote a signed post in a channel.
@@ -387,21 +380,6 @@ impl Client {
             .collect())
     }
 
-    /// The phone contacts that the server keeps, to suggest.
-    pub async fn saved_phone_contacts(&self) -> Result<Vec<SavedPhoneContact>, Error> {
-        Ok(self
-            .invoke(&functions::contacts::GetSaved {})
-            .await?
-            .into_iter()
-            .map(|enums::SavedContact::SavedPhoneContact(contact)| SavedPhoneContact {
-                phone: contact.phone,
-                first_name: contact.first_name,
-                last_name: contact.last_name,
-                date: contact.date,
-            })
-            .collect())
-    }
-
     /// Drops the phone contacts that the server keeps.
     pub async fn reset_saved_phone_contacts(&self) -> Result<(), Error> {
         self.invoke(&functions::contacts::ResetSaved {}).await.map(drop)
@@ -552,6 +530,32 @@ impl Client {
             participant: self.input_peer(member).await?,
         };
         self.invoke(&request).await.map(drop)
+    }
+}
+
+impl Takeout {
+    /// The channels and supergroups that this account left, from `offset`.
+    /// Telegram answers this only in a takeout session.
+    pub async fn left_channels(&self, offset: i32) -> Result<Vec<enums::Chat>, Error> {
+        Ok(chats_in(
+            self.invoke(&functions::channels::GetLeftChannels { offset }).await?,
+        ))
+    }
+
+    /// The phone contacts that the server keeps, to suggest. Telegram
+    /// answers this only in a takeout session.
+    pub async fn saved_phone_contacts(&self) -> Result<Vec<SavedPhoneContact>, Error> {
+        Ok(self
+            .invoke(&functions::contacts::GetSaved {})
+            .await?
+            .into_iter()
+            .map(|enums::SavedContact::SavedPhoneContact(contact)| SavedPhoneContact {
+                phone: contact.phone,
+                first_name: contact.first_name,
+                last_name: contact.last_name,
+                date: contact.date,
+            })
+            .collect())
     }
 }
 

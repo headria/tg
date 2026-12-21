@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use tg_client::{CachedPeer, Client, CommunityLink, LinkRequest, Nearby, PeerId, PeerKind};
+use tg_client::{CachedPeer, Client, CommunityLink, LinkRequest, Nearby, PeerId, PeerKind, TakeoutScope};
 use tg_tl::{enums, functions, types, Deserializable, Identifiable, RemoteCall, Serializable};
 
 const ME: i64 = 1000;
@@ -35,9 +35,18 @@ fn channel_peer(id: i64) -> enums::Peer {
     types::PeerChannel { channel_id: id }.into()
 }
 
+/// Whether `call` is `R` sent inside a takeout session: after the
+/// wrapper's constructor id and the session's id.
+fn in_takeout<R: Identifiable>(call: &Call) -> bool {
+    call.is::<functions::InvokeWithTakeout<functions::help::GetConfig>>()
+        && call.query.get(12..16) == Some(&R::CONSTRUCTOR_ID.to_le_bytes()[..])
+}
+
 async fn fake() -> FakeDc {
     FakeDc::start(2, |call| {
-        if call.is::<functions::channels::ExportMessageLink>() {
+        if call.is::<functions::account::InitTakeoutSession>() {
+            result(enums::account::Takeout::from(types::account::Takeout { id: 77 }))
+        } else if call.is::<functions::channels::ExportMessageLink>() {
             result(enums::ExportedMessageLink::from(types::ExportedMessageLink {
                 link: "https://t.me/news/5".into(),
                 html: "<blockquote/>".into(),
@@ -51,7 +60,7 @@ async fn fake() -> FakeDc {
                 ],
                 users: Vec::new(),
             }))
-        } else if call.is::<functions::channels::GetLeftChannels>() {
+        } else if in_takeout::<functions::channels::GetLeftChannels>(call) {
             result(enums::messages::Chats::from(types::messages::ChatsSlice {
                 count: 5,
                 chats: vec![fake_channel(GROUP, GROUP * 7, "Group", "group", true)],
@@ -93,7 +102,7 @@ async fn fake() -> FakeDc {
                 }
                 .into(),
             ]))
-        } else if call.is::<functions::contacts::GetSaved>() {
+        } else if in_takeout::<functions::contacts::GetSaved>(call) {
             result(vec![enums::SavedContact::from(types::SavedPhoneContact {
                 phone: "+1555".into(),
                 first_name: "Ada".into(),
@@ -239,7 +248,8 @@ async fn channels() {
         inactive.iter().map(|chat| chat.last_active).collect::<Vec<_>>(),
         [11, 12]
     );
-    assert_eq!(client.left_channels(0).await.unwrap().len(), 1);
+    let takeout = client.start_takeout(TakeoutScope::default()).await.unwrap();
+    assert_eq!(takeout.left_channels(0).await.unwrap().len(), 1);
 
     let group = PeerId::Channel(GROUP);
     client.convert_to_broadcast_group(group).await.unwrap();
@@ -308,7 +318,8 @@ async fn contacts() {
         Some(60)
     );
 
-    let saved = client.saved_phone_contacts().await.unwrap();
+    let takeout = client.start_takeout(TakeoutScope::default()).await.unwrap();
+    let saved = takeout.saved_phone_contacts().await.unwrap();
     assert_eq!((saved[0].phone.as_str(), saved[0].date), ("+1555", 3));
     assert!(client.sponsored_peers("").await.unwrap().is_empty());
     let ads = client.sponsored_peers("cats").await.unwrap();

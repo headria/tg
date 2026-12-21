@@ -44,6 +44,7 @@ pub mod storage;
 pub mod text;
 mod updates;
 
+pub use client::{login_token_of, AppUpdate, Country, DeepLinkInfo, LangPack, LangString, NearestDc, UserNote};
 pub use client::{
     AcquiredGift, AdReportResult, AdminLogEvent, AdminLogIter, AdminRights, AnswerVotes, AuctionBid, AuctionRef,
     AuctionRound, AuctionState, AudioInfo, AwayMessage, AwaySchedule, BidLevel, Birthday, BoostIter, BoostStatus,
