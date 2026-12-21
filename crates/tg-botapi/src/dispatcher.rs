@@ -40,7 +40,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::conversation::Conversations;
+use crate::members::ChatMembers;
 use crate::menu::Menus;
+use crate::session::Storage;
 use crate::types::*;
 use crate::webhook::WebhookConfig;
 use crate::{Bot, Error};
@@ -51,7 +53,7 @@ pub use filters::Filter;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type HandlerResult = Result<(), BoxError>;
-type BoxFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
+pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 
 /// Returned from a handler, as `Err(StopPropagation.into())`, to keep the
 /// groups after its own from seeing the update. Not an error.
@@ -134,9 +136,18 @@ tokio::task_local! {
     static WORKER: Worker;
 }
 
+/// The handlers by group, and the watchers that see each update first.
+#[derive(Default)]
+struct Table {
+    /// Each runs on every update it matches, whatever the handlers do,
+    /// as [chat members](crate::members) are recorded.
+    watchers: Vec<Matcher>,
+    groups: BTreeMap<i32, Vec<Matcher>>,
+}
+
 /// Runs handlers for a bot's updates. See [the module](self).
 pub struct Dispatcher {
-    groups: BTreeMap<i32, Vec<Matcher>>,
+    table: Table,
     group: i32,
     workers: usize,
     by_chat: bool,
@@ -177,7 +188,7 @@ macro_rules! handlers {
 impl Dispatcher {
     pub fn new() -> Self {
         Self {
-            groups: BTreeMap::new(),
+            table: Table::default(),
             group: 0,
             workers: 8,
             by_chat: false,
@@ -236,6 +247,18 @@ impl Dispatcher {
         self
     }
 
+    /// Keeps [chat members](crate::members) as their updates come, before
+    /// any handler sees them. It asks for `chat_member` updates, which
+    /// come only for chats where the bot is an admin.
+    pub fn chat_members<S: Storage<ChatMember>>(mut self, members: &ChatMembers<S>) -> Self {
+        self.kinds.extend(["chat_member", "my_chat_member"]);
+        let members = members.clone();
+        self.table
+            .watchers
+            .push(Arc::new(move |ctx, update| members.watch(ctx, update)));
+        self
+    }
+
     /// Runs the buttons of [menus](crate::menu), as a handler of button
     /// presses in the current group.
     pub fn menus(self, menus: &Menus) -> Self {
@@ -281,7 +304,7 @@ impl Dispatcher {
 
     fn add(mut self, kind: &'static str, matcher: Matcher) -> Self {
         self.kinds.insert(kind);
-        self.groups.entry(self.group).or_default().push(matcher);
+        self.table.groups.entry(self.group).or_default().push(matcher);
         self
     }
 
@@ -392,7 +415,7 @@ impl Dispatcher {
                 return;
             }
         }
-        dispatch(&self.groups, &self.on_error, ctx, update).await;
+        dispatch(&self.table, &self.on_error, ctx, update).await;
     }
 
     /// Fetches updates by long polling and handles them. It returns only if
@@ -532,7 +555,7 @@ impl Dispatcher {
         }
         run_hooks(&self.start_hooks, &self.on_error, ctx).await;
         let intake = Intake {
-            groups: Arc::new(self.groups),
+            table: Arc::new(self.table),
             workers: Arc::new(tokio::sync::Semaphore::new(self.workers)),
             taken: Arc::new(tokio::sync::watch::channel(0).0),
             lanes: Arc::default(),
@@ -558,7 +581,7 @@ type OnError = Arc<dyn Fn(BoxError) + Send + Sync>;
 /// Takes updates in, and hands them to the workers.
 #[derive(Clone)]
 pub(crate) struct Intake {
-    groups: Arc<BTreeMap<i32, Vec<Matcher>>>,
+    table: Arc<Table>,
     workers: Arc<tokio::sync::Semaphore>,
     /// How many updates were taken in and not yet handled.
     taken: Arc<tokio::sync::watch::Sender<usize>>,
@@ -585,7 +608,7 @@ impl Intake {
         // they are handled in order.
         let permit = self.workers.clone().acquire_owned().await.expect("never closed");
         let taken = Taken::new(&self.taken);
-        let (groups, on_error, ctx) = (self.groups.clone(), self.on_error.clone(), self.ctx.clone());
+        let (table, on_error, ctx) = (self.table.clone(), self.on_error.clone(), self.ctx.clone());
         let lane = self
             .by_chat
             .then(|| update.chat().map(|chat| chat.id).or(update.from().map(|user| user.id)));
@@ -593,7 +616,7 @@ impl Intake {
             let workers = self.workers.clone();
             tokio::spawn(async move {
                 let worker = Worker::new(workers, permit);
-                WORKER.scope(worker, dispatch(&groups, &on_error, &ctx, &update)).await;
+                WORKER.scope(worker, dispatch(&table, &on_error, &ctx, &update)).await;
                 drop(taken);
             });
             return;
@@ -612,7 +635,7 @@ impl Intake {
             let mut next = Some((update, permit, taken));
             while let Some((update, permit, taken)) = next {
                 let worker = Worker::new(workers.clone(), permit);
-                WORKER.scope(worker, dispatch(&groups, &on_error, &ctx, &update)).await;
+                WORKER.scope(worker, dispatch(&table, &on_error, &ctx, &update)).await;
                 drop(taken);
                 let mut lanes = lanes.lock().unwrap();
                 next = lanes.get_mut(&lane).and_then(VecDeque::pop_front);
@@ -642,13 +665,13 @@ async fn run_hooks(hooks: &[Hook], on_error: &Arc<dyn Fn(BoxError) + Send + Sync
     }
 }
 
-async fn dispatch(
-    groups: &BTreeMap<i32, Vec<Matcher>>,
-    on_error: &Arc<dyn Fn(BoxError) + Send + Sync>,
-    ctx: &Context,
-    update: &Update,
-) {
-    for handlers in groups.values() {
+async fn dispatch(table: &Table, on_error: &Arc<dyn Fn(BoxError) + Send + Sync>, ctx: &Context, update: &Update) {
+    for run in table.watchers.iter().filter_map(|watcher| watcher(ctx, update)) {
+        if let Err(error) = run.await {
+            on_error(error);
+        }
+    }
+    for handlers in table.groups.values() {
         let Some(run) = handlers.iter().find_map(|matcher| matcher(ctx, update)) else {
             continue;
         };

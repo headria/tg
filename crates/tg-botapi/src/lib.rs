@@ -44,6 +44,7 @@ mod error;
 pub mod format;
 mod input_file;
 pub mod keyboard;
+pub mod members;
 pub mod menu;
 mod polling;
 pub mod session;
