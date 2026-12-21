@@ -25,6 +25,13 @@ fn main() {
         true,
         false,
     );
+    build(
+        &schema_dir.join("secret.tl"),
+        &out_dir.join("secret.rs"),
+        "crate::secret",
+        false,
+        false,
+    );
 }
 
 fn build(input: &Path, output: &Path, root: &str, string_as_bytes: bool, with_layer: bool) {

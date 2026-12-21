@@ -99,6 +99,8 @@ mod auth_help;
 pub use auth_help::{login_token_of, AppUpdate, Country, DeepLinkInfo, LangPack, LangString, NearestDc, UserNote};
 mod rich_messages;
 pub use rich_messages::{ImportKind, ReadMetric, RichCompose, ShareTheme, VoipModel};
+mod secret_chats;
+pub use secret_chats::{file_key_of, media_of, SecretChats, SecretEvent, SecretFile};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

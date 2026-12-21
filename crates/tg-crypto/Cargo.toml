@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 aes = "0.8"
 getrandom = "0.2"
+md-5 = "0.10"
 num-bigint = "0.4"
 num-traits = "0.2"
 sha1 = "0.10"

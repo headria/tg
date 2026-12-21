@@ -147,6 +147,24 @@ pub fn check_public_value(value: &BigUint, p: &BigUint) -> Result<(), Error> {
     Ok(())
 }
 
+/// [`check_public_value`] on big-endian bytes.
+pub fn check_public_bytes(value: &[u8], prime: &[u8]) -> Result<(), Error> {
+    check_public_value(&BigUint::from_bytes_be(value), &BigUint::from_bytes_be(prime))
+}
+
+/// `g^secret mod p`, big-endian, for the side that sends its public value
+/// first, as a secret chat's creator does. Returns
+/// [`Error::PublicValueRange`] if it is out of range, in which case the
+/// caller picks another secret.
+///
+/// The parameters have to pass [`check_params`] first.
+pub fn public_value(g: i32, prime: &[u8], secret: &[u8; 256]) -> Result<Vec<u8>, Error> {
+    let p = BigUint::from_bytes_be(prime);
+    let value = BigUint::from(g as u32).modpow(&BigUint::from_bytes_be(secret), &p);
+    check_public_value(&value, &p)?;
+    Ok(value.to_bytes_be())
+}
+
 /// The client's half of the exchange.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Exchange {

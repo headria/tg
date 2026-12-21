@@ -19,6 +19,15 @@ pub mod mtproto {
     include!(concat!(env!("OUT_DIR"), "/mtproto.rs"));
 }
 
+/// What the two sides of a secret chat encrypt for each other: the
+/// end-to-end schema, with the constructors of older layers.
+pub mod secret {
+    include!(concat!(env!("OUT_DIR"), "/secret.rs"));
+
+    /// The end-to-end layer that this library speaks.
+    pub const LAYER: i32 = 144;
+}
+
 /// The id that precedes a boxed `Vector`.
 pub const VECTOR_ID: u32 = 0x1cb5c415;
 /// The id of `boolTrue`.

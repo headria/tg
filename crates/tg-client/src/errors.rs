@@ -130,6 +130,8 @@ pub enum Error {
         peer: crate::peers::PeerId,
         need: &'static str,
     },
+    /// A secret chat's message or key exchange was refused.
+    Secret(crate::secret_chat::SecretError),
 }
 
 impl fmt::Display for Error {
@@ -160,11 +162,18 @@ impl fmt::Display for Error {
             Self::Proxy(why) => write!(f, "proxy: {why}"),
             Self::Storage(e) => write!(f, "session storage: {e}"),
             Self::CdnHashMismatch { offset } => write!(f, "the CDN's part at {offset} doesn't match its hash"),
+            Self::Secret(e) => write!(f, "{e}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<crate::secret_chat::SecretError> for Error {
+    fn from(error: crate::secret_chat::SecretError) -> Self {
+        Self::Secret(error)
+    }
+}
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
