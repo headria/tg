@@ -330,6 +330,32 @@ pub fn data_prefix(prefix: &str) -> Filter<CallbackQuery> {
     Filter::new(move |query: &CallbackQuery, _| query.data.as_deref().is_some_and(|data| data.starts_with(&prefix)))
 }
 
+/// Reactions that added any of these emoji, as grammY's
+/// `bot.reaction`. An empty list takes any emoji added.
+pub fn reaction(emoji: &[&str]) -> Filter<MessageReactionUpdated> {
+    let emoji: Vec<String> = emoji.iter().map(|emoji| (*emoji).to_owned()).collect();
+    Filter::new(move |update: &MessageReactionUpdated, _| {
+        let added = update.reactions();
+        let added = added.emoji_added();
+        added
+            .iter()
+            .any(|added| emoji.is_empty() || emoji.iter().any(|emoji| emoji == added))
+    })
+}
+
+/// Reactions that took away any of these emoji. An empty list takes any
+/// emoji taken away.
+pub fn reaction_removed(emoji: &[&str]) -> Filter<MessageReactionUpdated> {
+    let emoji: Vec<String> = emoji.iter().map(|emoji| (*emoji).to_owned()).collect();
+    Filter::new(move |update: &MessageReactionUpdated, _| {
+        let change = update.reactions();
+        let removed = change.emoji_removed();
+        removed
+            .iter()
+            .any(|removed| emoji.is_empty() || emoji.iter().any(|emoji| emoji == removed))
+    })
+}
+
 /// Inline queries that start with this.
 pub fn query_prefix(prefix: &str) -> Filter<InlineQuery> {
     let prefix = prefix.to_owned();

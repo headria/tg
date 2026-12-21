@@ -328,7 +328,7 @@ impl Mtp {
         let mut size = 0;
 
         if !self.pending_acks.is_empty() {
-            let msg_ids: Vec<i64> = self.pending_acks.drain(..).collect();
+            let msg_ids: Vec<i64> = std::mem::take(&mut self.pending_acks);
             let mut body = Vec::with_capacity(12 + msg_ids.len() * 8);
             types::MsgsAck::CONSTRUCTOR_ID.serialize(&mut body);
             types::MsgsAck { msg_ids }.serialize(&mut body);

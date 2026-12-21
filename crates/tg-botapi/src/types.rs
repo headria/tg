@@ -282,3 +282,58 @@ pub(crate) fn from_value<T: serde::de::DeserializeOwned, E: serde::de::Error>(
 ) -> Result<T, E> {
     serde_json::from_value(value).map_err(E::custom)
 }
+
+/// How a user's reactions to a message changed, as grammY's
+/// `ctx.reactions()` tells: what they added, took away and kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReactionChange {
+    pub added: Vec<ReactionType>,
+    pub removed: Vec<ReactionType>,
+    pub kept: Vec<ReactionType>,
+}
+
+impl ReactionChange {
+    /// The emoji added, without custom emoji and paid reactions.
+    pub fn emoji_added(&self) -> Vec<&str> {
+        emoji_of(&self.added)
+    }
+
+    pub fn emoji_removed(&self) -> Vec<&str> {
+        emoji_of(&self.removed)
+    }
+
+    pub fn emoji_kept(&self) -> Vec<&str> {
+        emoji_of(&self.kept)
+    }
+}
+
+fn emoji_of(reactions: &[ReactionType]) -> Vec<&str> {
+    reactions
+        .iter()
+        .filter_map(|reaction| match reaction {
+            ReactionType::Emoji(reaction) => Some(reaction.emoji.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+impl MessageReactionUpdated {
+    /// How the reactions changed, from the old ones to the new.
+    pub fn reactions(&self) -> ReactionChange {
+        let mut change = ReactionChange::default();
+        for reaction in &self.new_reaction {
+            if self.old_reaction.contains(reaction) {
+                change.kept.push(reaction.clone());
+            } else {
+                change.added.push(reaction.clone());
+            }
+        }
+        change.removed = self
+            .old_reaction
+            .iter()
+            .filter(|reaction| !self.new_reaction.contains(reaction))
+            .cloned()
+            .collect();
+        change
+    }
+}

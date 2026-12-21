@@ -227,3 +227,44 @@ async fn senders_who_went_quiet_are_forgotten() {
     assert!(limit.check(&message(json!({"from": user(1, "U")})), &ctx));
     assert!(!limit.check(&message(json!({"from": user(1, "U")})), &ctx));
 }
+
+#[test]
+fn reactions_say_what_was_added_removed_and_kept() {
+    use tg_botapi::types::{MessageReactionUpdated, ReactionType};
+    let ctx = context();
+    let emoji = |emoji: &str| json!({"type": "emoji", "emoji": emoji});
+    let update = |old: Value, new: Value| -> MessageReactionUpdated {
+        serde_json::from_value(json!({
+            "chat": {"id": -9, "type": "supergroup", "title": "Chat"}, "message_id": 3, "user": user(5, "Ada"),
+            "date": 0, "old_reaction": old, "new_reaction": new,
+        }))
+        .unwrap()
+    };
+    let custom = json!({"type": "custom_emoji", "custom_emoji_id": "77"});
+    let changed = update(
+        json!([emoji("👍"), emoji("🔥")]),
+        json!([emoji("🔥"), emoji("❤"), custom, {"type": "paid"}]),
+    );
+    let change = changed.reactions();
+    assert_eq!(change.emoji_added(), ["❤"]);
+    assert_eq!(change.emoji_removed(), ["👍"]);
+    assert_eq!(change.emoji_kept(), ["🔥"]);
+    assert_eq!(change.added.len(), 3);
+    assert!(matches!(change.added[2], ReactionType::Paid(_)));
+
+    assert!(filters::reaction(&["❤"]).check(&changed, &ctx));
+    assert!(filters::reaction(&["😁", "❤"]).check(&changed, &ctx));
+    assert!(filters::reaction(&[]).check(&changed, &ctx));
+    // Kept and taken away aren't added.
+    assert!(!filters::reaction(&["🔥"]).check(&changed, &ctx));
+    assert!(!filters::reaction(&["👍"]).check(&changed, &ctx));
+    assert!(filters::reaction_removed(&["👍"]).check(&changed, &ctx));
+    assert!(!filters::reaction_removed(&["🔥", "❤"]).check(&changed, &ctx));
+    assert!(filters::reaction_removed(&[]).check(&changed, &ctx));
+
+    // Only a custom emoji added: no emoji.
+    let only_custom = update(json!([]), json!([{"type": "custom_emoji", "custom_emoji_id": "77"}]));
+    assert!(!filters::reaction(&[]).check(&only_custom, &ctx));
+    assert!(!filters::reaction_removed(&[]).check(&only_custom, &ctx));
+    assert_eq!(only_custom.reactions().added.len(), 1);
+}
