@@ -58,6 +58,7 @@ pub mod question;
 pub mod ratelimit;
 pub mod scenes;
 pub mod session;
+pub mod stream;
 pub mod throttle;
 pub mod types;
 pub mod webhook;
