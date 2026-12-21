@@ -19,7 +19,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
-      - run: cargo clippy -p tg-client -p tg-botapi --all-targets -- -D warnings
+      - run: cargo clippy -p tg-client -p tg-bot --all-targets -- -D warnings
       - run: cargo doc --workspace --all-features --no-deps
       - run: cargo test --workspace --all-features
 

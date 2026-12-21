@@ -1376,7 +1376,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tg-botapi"
+name = "tg-bot"
 version = "0.1.0"
 dependencies = [
  "bytes",

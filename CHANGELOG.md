@@ -22,7 +22,7 @@ The first release.
   bound methods on its types, and session strings of Pyrogram, Telethon
   and GramJS read and written, and Telegram Desktop's accounts read from
   its `tdata` folder.
-- `tg-botapi`: the Bot API 10.5 over HTTPS, every type and method
+- `tg-bot`: the Bot API 10.5 over HTTPS, every type and method
   generated from its documentation, with long polling, webhooks, a
   dispatcher, and plugins in the manner of grammY and Telegraf
   (sessions, conversations, menus, scenes, commands, i18n, rate limits,
