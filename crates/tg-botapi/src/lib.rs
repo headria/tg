@@ -54,6 +54,7 @@ pub mod media_group;
 pub mod members;
 pub mod menu;
 mod polling;
+pub mod question;
 pub mod ratelimit;
 pub mod scenes;
 pub mod session;
