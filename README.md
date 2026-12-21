@@ -70,6 +70,9 @@ Left out on purpose:
 cargo test --workspace
 ```
 
+It builds on Rust 1.82 and later. `.cargo/config.toml` has `cargo update`
+pick dependencies that build there too.
+
 The tests need no network. The key exchange is tested against a server
 written in the test itself, with its own RSA key and Diffie-Hellman prime,
 and the client against a fake data centre on loopback.
@@ -117,7 +120,7 @@ over a blocking socket.
 
 ## Schemas
 
-`schema/api.tl` and `schema/mtproto.tl` come unchanged from
+`crates/tg-tl/schema/api.tl` and `crates/tg-tl/schema/mtproto.tl` come unchanged from
 [Telegram Desktop](https://github.com/telegramdesktop/tdesktop/tree/dev/Telegram/SourceFiles/mtproto/scheme).
 To move to a new layer, replace them and rebuild.
 
@@ -128,5 +131,10 @@ To move to a new layer, replace them and rebuild.
 ## Test keys
 
 `crates/tg-crypto/testdata` holds the private exponent of an RSA key, and
-`crates/tg-mtproto/testdata` a Diffie-Hellman prime. Both were generated for
+`crates/tg-mtproto/testdata` and `crates/tg-client/testdata` a Diffie-Hellman prime. Both were generated for
 the tests and protect nothing.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE)
+or the [MIT license](LICENSE-MIT), at your option.

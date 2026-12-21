@@ -104,7 +104,7 @@ fn reply_keyboards_carry_their_options() {
 fn options_are_off_unless_asked_for() {
     let value = to_value(Keyboard::new().text("a").build()).unwrap();
     for option in ["is_persistent", "resize_keyboard", "one_time_keyboard", "selective"] {
-        assert!(value.get(option).map_or(true, |v| v == false), "{option}: {value}");
+        assert!(value.get(option).is_none_or(|v| v == false), "{option}: {value}");
     }
     assert!(value.get("input_field_placeholder").is_none());
     let each = [

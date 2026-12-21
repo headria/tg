@@ -289,7 +289,7 @@ impl Transport for PaddedIntermediate {
         out.extend_from_slice(&((payload.len() + padding) as u32).to_le_bytes());
         out.extend_from_slice(payload);
         out.extend_from_slice(&random.to_le_bytes()[..padding.min(8)]);
-        out.extend(std::iter::repeat(0x5a).take(padding.saturating_sub(8)));
+        out.extend(std::iter::repeat_n(0x5a, padding.saturating_sub(8)));
     }
 
     fn unpack(&mut self, buf: &[u8]) -> Result<Option<Unpacked>, Error> {

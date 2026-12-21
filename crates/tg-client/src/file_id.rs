@@ -755,7 +755,7 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     };
     out.extend(bytes);
     let padding = (header + bytes.len()).div_ceil(4) * 4 - (header + bytes.len());
-    out.extend(std::iter::repeat(0).take(padding));
+    out.extend(std::iter::repeat_n(0, padding));
 }
 
 fn put_photo_source(out: &mut Vec<u8>, source: &PhotoSource) {
@@ -838,7 +838,7 @@ fn rle_decode(bytes: &[u8]) -> Vec<u8> {
     let mut zero = false;
     for &byte in bytes {
         if zero {
-            out.extend(std::iter::repeat(0).take(byte as usize));
+            out.extend(std::iter::repeat_n(0, byte as usize));
             zero = false;
         } else if byte == 0 {
             zero = true;

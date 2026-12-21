@@ -726,7 +726,7 @@ fn types_rs(gen: &Gen, slots: &BTreeMap<String, Vec<Slot>>) -> String {
         let tag = gen.tags.get(name);
         let list: Vec<&Slot> = list
             .iter()
-            .filter(|slot| tag.map_or(true, |(field, _)| &slot.wire != field))
+            .filter(|slot| tag.is_none_or(|(field, _)| &slot.wire != field))
             .collect();
         docs(&mut out, "", &item.description);
         let derives = if tag.is_some() {

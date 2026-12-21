@@ -223,7 +223,7 @@ impl Download {
             if let Some(part) = self.waiting.remove(&self.read_offset) {
                 return Ok(self.hand_out(part?));
             }
-            while self.tasks.len() < PARALLEL && self.end.map_or(true, |end| self.next_offset < end) {
+            while self.tasks.len() < PARALLEL && self.end.is_none_or(|end| self.next_offset < end) {
                 let client = self.client.clone();
                 let location = self.location.clone();
                 let mut dc_id = self.dc_id;

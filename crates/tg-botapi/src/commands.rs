@@ -324,7 +324,7 @@ impl CommandGroup {
             };
             for name in command.names() {
                 let score = jaro_winkler(&typed, name);
-                if score >= SIMILARITY && best.map_or(true, |(top, _)| score > top) {
+                if score >= SIMILARITY && best.is_none_or(|(top, _)| score > top) {
                     best = Some((score, shown));
                 }
             }

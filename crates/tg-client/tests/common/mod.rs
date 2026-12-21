@@ -632,7 +632,7 @@ impl Connection {
                 let padding = 1 + payload.len() % 15;
                 frame.extend_from_slice(&((payload.len() + padding) as u32).to_le_bytes());
                 frame.extend_from_slice(payload);
-                frame.extend(std::iter::repeat(0xa5).take(padding));
+                frame.extend(std::iter::repeat_n(0xa5, padding));
             }
         }
         if let Some(encrypt) = &mut self.encrypt {

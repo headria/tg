@@ -764,7 +764,7 @@ mod tests {
     const WEEK: i64 = 7 * 24 * 60 * 60;
 
     fn prime() -> Vec<u8> {
-        let text = include_str!("../../tg-crypto/testdata/dh_test_prime.hex").trim();
+        let text = include_str!("../testdata/dh_test_prime.hex").trim();
         (0..text.len() / 2)
             .map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).unwrap())
             .collect()
@@ -1121,7 +1121,7 @@ mod tests {
         let body = layer.to_bytes();
         let mut plaintext = ((body.len() as u32) + len_off).to_le_bytes().to_vec();
         plaintext.extend_from_slice(&body);
-        plaintext.extend(std::iter::repeat(0).take(extra_padding));
+        plaintext.extend(std::iter::repeat_n(0, extra_padding));
         encrypt_with(&plaintext, &from.key.auth, from.my_side(), &random_array())
     }
 

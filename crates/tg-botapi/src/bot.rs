@@ -306,7 +306,7 @@ impl Bot {
             };
             if response
                 .as_ref()
-                .map_or(true, |response| retry && response.status().is_server_error())
+                .is_none_or(|response| retry && response.status().is_server_error())
             {
                 retried += 1;
                 tokio::time::sleep(delay).await;

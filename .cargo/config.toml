@@ -1,0 +1,4 @@
+# Dependencies are picked to build on the workspace's rust-version, as
+# `cargo update` does from Cargo 1.84 on.
+[resolver]
+incompatible-rust-versions = "fallback"

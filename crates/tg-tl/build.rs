@@ -8,7 +8,7 @@ use tg_tl_parser::parse_schema;
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let schema_dir = manifest.join("../../schema");
+    let schema_dir = manifest.join("schema");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
     build(
