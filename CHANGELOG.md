@@ -20,7 +20,8 @@ The first release.
   peer cache, files, messages, chats, stories, payments, business
   accounts, secret chats, call signalling, a dispatcher with filters,
   bound methods on its types, and session strings of Pyrogram, Telethon
-  and GramJS read and written.
+  and GramJS read and written, and Telegram Desktop's accounts read from
+  its `tdata` folder.
 - `tg-botapi`: the Bot API 10.5 over HTTPS, every type and method
   generated from its documentation, with long polling, webhooks, a
   dispatcher, and plugins in the manner of grammY and Telegraf

@@ -43,6 +43,7 @@ mod sender;
 pub use sender::ConnectionEvent;
 mod session;
 pub mod storage;
+pub mod tdata;
 pub mod text;
 mod updates;
 

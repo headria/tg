@@ -72,6 +72,34 @@ pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     sha256(&[&outer_pad, &inner])
 }
 
+/// PBKDF2 with HMAC-SHA-512, filling `out`.
+pub fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
+    for (number, chunk) in (1..).zip(out.chunks_mut(64)) {
+        let block = srp::pbkdf2_hmac_sha512_block(password, salt, iterations, number);
+        chunk.copy_from_slice(&block[..chunk.len()]);
+    }
+}
+
+/// SHA-512 of the parts, one after the other.
+pub fn sha512(parts: &[&[u8]]) -> [u8; 64] {
+    use sha2::{Digest, Sha512};
+    let mut hasher = Sha512::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize().into()
+}
+
+/// MD5 of the parts, one after the other. Only for formats that use it.
+pub fn md5(parts: &[&[u8]]) -> [u8; 16] {
+    use md5::{Digest, Md5};
+    let mut hasher = Md5::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize().into()
+}
+
 /// Compares two byte strings without stopping at the first difference, so
 /// that the time taken says nothing about where they differ.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -127,6 +155,17 @@ mod tests {
             ]
         );
         assert_eq!(sha256(&[b"a", b"bc"])[..4], [0xba, 0x78, 0x16, 0xbf]);
+    }
+
+    #[test]
+    fn pbkdf2_fills_more_than_one_block() {
+        let mut out = [0u8; 150];
+        pbkdf2_hmac_sha512(b"password", b"salt", 2, &mut out);
+        let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+        // Python's hashlib.pbkdf2_hmac("sha512", b"password", b"salt", 2, 150).
+        assert_eq!(hex, "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53cf76cab2868a39b9f7840edce4fef5a82be67335c77a6068e04112754f27ccf4e473e311ad827b68945f4e2dddb204c78e40e2495141e411cd272d020640d673cd34aa29f1e03c579d247bf63f041156031e0bf2e841c553c530933b48c40c865a45fc080a32e92112242941609eddb7d063dfdb4d3e6");
+        let md5: String = md5(&[b"da", b"ta"]).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(md5, "8d777f385d3dfec8815d20f7496026dc");
     }
 
     #[test]

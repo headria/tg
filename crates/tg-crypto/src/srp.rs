@@ -61,6 +61,11 @@ pub struct Answer {
 
 /// PBKDF2 with HMAC-SHA-512, for one block of output.
 fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 64] {
+    pbkdf2_hmac_sha512_block(password, salt, iterations, 1)
+}
+
+/// PBKDF2 with HMAC-SHA-512: the output's block of this number, from 1.
+pub(crate) fn pbkdf2_hmac_sha512_block(password: &[u8], salt: &[u8], iterations: u32, number: u32) -> [u8; 64] {
     // HMAC's key is the password, hashed if it is longer than a block.
     let mut key = [0u8; 128];
     if password.len() > key.len() {
@@ -83,7 +88,7 @@ fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 64]
         hasher.finalize_reset().into()
     };
 
-    let mut block = hmac(&[salt, &1u32.to_be_bytes()]);
+    let mut block = hmac(&[salt, &number.to_be_bytes()]);
     let mut out = block;
     for _ in 1..iterations {
         block = hmac(&[&block]);
