@@ -61,6 +61,7 @@ pub mod session;
 pub mod stream;
 pub mod throttle;
 pub mod types;
+pub mod web_app;
 pub mod webhook;
 
 /// One function per Bot API method, as a request to fill in and send.

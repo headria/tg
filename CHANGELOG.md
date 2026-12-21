@@ -25,5 +25,5 @@ The first release.
   dispatcher, and plugins in the manner of grammY and Telegraf
   (sessions, conversations, menus, scenes, commands, i18n, rate limits,
   throttling, hydration, files, formatting, chat actions, albums,
-  callback data, stateless questions, streamed replies and more).
+  callback data, stateless questions, streamed replies, Web App and Login Widget data checks and more).
 - Builds on Rust 1.82 and later.
