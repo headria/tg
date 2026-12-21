@@ -43,6 +43,7 @@ pub mod dispatcher;
 mod error;
 pub mod format;
 pub mod hydrate;
+pub mod i18n;
 mod input_file;
 pub mod keyboard;
 pub mod members;
