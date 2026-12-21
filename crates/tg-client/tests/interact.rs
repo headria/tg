@@ -889,8 +889,32 @@ async fn an_inline_message_is_edited_where_it_lives() {
     let [_, edit] = &requests::<functions::messages::EditInlineBotMessage>(&other)[..] else {
         panic!("two edits on DC 4")
     };
-    assert_eq!((edit.id.clone(), edit.message.as_deref()), (id, Some("edited")));
+    assert_eq!((edit.id.clone(), edit.message.as_deref()), (id.clone(), Some("edited")));
     assert_eq!(edit.entities.as_ref().map(Vec::len), Some(1));
+    assert!(requests::<functions::messages::EditInlineBotMessage>(&home).is_empty());
+
+    // Only the buttons, or only the media: the text stays as it is.
+    client.edit_inline_reply_markup(&id, None).await.unwrap();
+    let edit = requests::<functions::messages::EditInlineBotMessage>(&other)
+        .pop()
+        .unwrap();
+    assert_eq!(
+        (edit.message, edit.entities, edit.media, edit.reply_markup),
+        (None, None, None, None)
+    );
+    let media: enums::InputMedia = types::InputMediaDocumentExternal {
+        spoiler: false,
+        url: "https://example.com/a.pdf".to_owned(),
+        ttl_seconds: None,
+        video_cover: None,
+        video_timestamp: None,
+    }
+    .into();
+    client.edit_inline_media(&id, media.clone(), None).await.unwrap();
+    let edit = requests::<functions::messages::EditInlineBotMessage>(&other)
+        .pop()
+        .unwrap();
+    assert_eq!((edit.id, edit.message, edit.media), (id, None, Some(media)));
     assert!(requests::<functions::messages::EditInlineBotMessage>(&home).is_empty());
 }
 

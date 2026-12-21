@@ -59,6 +59,35 @@ impl Message {
         self.edit(client, InputMessage::text(text)).await
     }
 
+    /// Changes the caption of the message's media; the same as its text.
+    pub async fn edit_caption(&self, client: &Client, caption: impl Into<String>) -> Result<Message, Error> {
+        self.edit_text(client, caption).await
+    }
+
+    /// Changes only the message's buttons; `None` takes them away.
+    pub async fn edit_reply_markup(
+        &self,
+        client: &Client,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<Message, Error> {
+        client
+            .edit_message_reply_markup(self.chat_or_error()?, self.id(), reply_markup)
+            .await
+    }
+
+    /// Changes only the message's media, keeping its caption, with the
+    /// buttons given.
+    pub async fn edit_media(
+        &self,
+        client: &Client,
+        media: impl Into<enums::InputMedia>,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<Message, Error> {
+        client
+            .edit_message_media(self.chat_or_error()?, self.id(), media, reply_markup)
+            .await
+    }
+
     /// Deletes the message, for everyone with `revoke`. Says whether it was
     /// deleted.
     pub async fn delete(&self, client: &Client, revoke: bool) -> Result<bool, Error> {
@@ -601,5 +630,40 @@ impl crate::dispatcher::CallbackQuery {
     /// Edits the text of the message whose button was pressed.
     pub async fn edit_message_text(&self, client: &Client, text: impl Into<String>) -> Result<(), Error> {
         self.edit_message(client, InputMessage::text(text)).await
+    }
+
+    /// Changes the caption of the message whose button was pressed.
+    pub async fn edit_message_caption(&self, client: &Client, caption: impl Into<String>) -> Result<(), Error> {
+        self.edit_message_text(client, caption).await
+    }
+
+    /// Changes only the buttons of the message whose button was pressed;
+    /// `None` takes them away.
+    pub async fn edit_message_reply_markup(
+        &self,
+        client: &Client,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<(), Error> {
+        match (&self.inline_message_id, self.chat, self.message_id) {
+            (Some(id), _, _) => client.edit_inline_reply_markup(id, reply_markup).await,
+            (None, Some(chat), Some(id)) => client.edit_message_reply_markup(chat, id, reply_markup).await.map(drop),
+            _ => Err(Error::Unexpected("the query names no message")),
+        }
+    }
+
+    /// Changes only the media of the message whose button was pressed,
+    /// keeping its caption, with the buttons given.
+    pub async fn edit_message_media(
+        &self,
+        client: &Client,
+        media: impl Into<enums::InputMedia>,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<(), Error> {
+        let media = media.into();
+        match (&self.inline_message_id, self.chat, self.message_id) {
+            (Some(id), _, _) => client.edit_inline_media(id, media, reply_markup).await,
+            (None, Some(chat), Some(id)) => client.edit_message_media(chat, id, media, reply_markup).await.map(drop),
+            _ => Err(Error::Unexpected("the query names no message")),
+        }
     }
 }

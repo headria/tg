@@ -101,7 +101,7 @@ async fn fake() -> FakeDc {
             result(messages(vec![fake_message(reply.id - 1, news(), 1, "post")]))
         } else if call.is::<functions::messages::EditMessage>() {
             let request = functions::messages::EditMessage::from_bytes(&call.query).unwrap();
-            let edited = fake_message(request.id, ada(), 1, request.message.as_deref().unwrap());
+            let edited = fake_message(request.id, ada(), 1, request.message.as_deref().unwrap_or("kept"));
             result(updates(vec![types::UpdateEditMessage {
                 message: edited,
                 pts: 0,
@@ -279,6 +279,37 @@ async fn a_button_press_finds_its_message() {
     query.message_id = None;
     assert!(query.message(&client).await.unwrap().is_none());
     assert_eq!(count::<functions::messages::GetMessages>(&dc), 1);
+
+    // It edits its message: only the buttons, only the media, the caption.
+    assert!(
+        query.edit_message_reply_markup(&client, None).await.is_err(),
+        "no message named"
+    );
+    query.message_id = Some(6);
+    query.edit_message_reply_markup(&client, None).await.unwrap();
+    let media: enums::InputMedia = types::InputMediaPhotoExternal {
+        spoiler: false,
+        url: "https://example.com/a.jpg".to_owned(),
+        ttl_seconds: None,
+    }
+    .into();
+    query.edit_message_media(&client, media.clone(), None).await.unwrap();
+    query.edit_message_caption(&client, "cap").await.unwrap();
+    let edits: Vec<_> = dc
+        .calls()
+        .iter()
+        .filter(|call| call.is::<functions::messages::EditMessage>())
+        .map(|call| functions::messages::EditMessage::from_bytes(&call.query).unwrap())
+        .map(|edit| (edit.id, edit.message, edit.media))
+        .collect();
+    assert_eq!(
+        edits,
+        [
+            (6, None, None),
+            (6, None, Some(media)),
+            (6, Some("cap".to_owned()), None)
+        ]
+    );
 }
 
 #[tokio::test]

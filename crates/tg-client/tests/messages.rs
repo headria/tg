@@ -902,6 +902,38 @@ async fn plain_strings_take_the_client_s_parse_mode() {
     let request = requests::<functions::messages::SendMessage>(&dc).pop().unwrap();
     assert_eq!(request.message, "re");
 
+    // Edits of only the buttons or only the media leave the text alone.
+    let buttons = tg_client::keyboard::inline([vec![tg_client::keyboard::InlineButton::callback("go", "1")]]);
+    client
+        .edit_message_reply_markup(me, 42, Some(buttons.clone()))
+        .await
+        .unwrap();
+    let request = requests::<functions::messages::EditMessage>(&dc).pop().unwrap();
+    assert_eq!((request.message, request.entities, request.media), (None, None, None));
+    assert_eq!((request.id, request.reply_markup), (42, Some(buttons.clone())));
+    assert!(!request.no_webpage);
+    edited.edit_reply_markup(&client, None).await.unwrap();
+    let request = requests::<functions::messages::EditMessage>(&dc).pop().unwrap();
+    assert_eq!((request.message, request.reply_markup), (None, None));
+    let photo: enums::InputMedia = types::InputMediaPhotoExternal {
+        spoiler: false,
+        url: "https://example.com/a.jpg".to_owned(),
+        ttl_seconds: None,
+    }
+    .into();
+    edited
+        .edit_media(&client, photo.clone(), Some(buttons.clone()))
+        .await
+        .unwrap();
+    let request = requests::<functions::messages::EditMessage>(&dc).pop().unwrap();
+    assert_eq!(
+        (request.message, request.media, request.reply_markup),
+        (None, Some(photo), Some(buttons))
+    );
+    edited.edit_caption(&client, "cap").await.unwrap();
+    let request = requests::<functions::messages::EditMessage>(&dc).pop().unwrap();
+    assert_eq!(request.message.as_deref(), Some("cap"));
+
     // Without a parse mode, strings go as they are.
     let plain = self::client(&dc).await;
     plain.send_message(me, "<b>hi</b>").await.unwrap();

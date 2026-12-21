@@ -1092,7 +1092,40 @@ impl Client {
             quick_reply_shortcut_id: shortcut_id,
             rich_message: message.rich.clone(),
         };
-        let updates = self.invoke(&request).await?;
+        self.edited(&request).await
+    }
+
+    /// Changes only a message's buttons, keeping its text and media; `None`
+    /// takes them away. Returns the message as it now is.
+    pub async fn edit_message_reply_markup(
+        &self,
+        chat: PeerId,
+        message_id: i32,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<Message, Error> {
+        let request = only_edit(self.input_peer(chat).await?, message_id, None, reply_markup);
+        self.edited(&request).await
+    }
+
+    /// Changes only a message's media, keeping its caption. The buttons
+    /// are the ones given, as the server drops those left out. Returns the
+    /// message as it now is.
+    pub async fn edit_message_media(
+        &self,
+        chat: PeerId,
+        message_id: i32,
+        media: impl Into<enums::InputMedia>,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<Message, Error> {
+        let peer = self.input_peer(chat).await?;
+        let request = only_edit(peer, message_id, Some(media.into()), reply_markup);
+        self.edited(&request).await
+    }
+
+    /// Sends an edit and finds the message it changed in the answer.
+    async fn edited(&self, request: &functions::messages::EditMessage) -> Result<Message, Error> {
+        let message_id = request.id;
+        let updates = self.invoke(request).await?;
         updates_of(&updates)
             .into_iter()
             .find_map(|update| {
@@ -1686,6 +1719,29 @@ impl MessageIter {
         }
         self.buffer.extend(messages);
         Ok(())
+    }
+}
+
+/// An edit that leaves the text alone: only media, or only buttons.
+fn only_edit(
+    peer: enums::InputPeer,
+    id: i32,
+    media: Option<enums::InputMedia>,
+    reply_markup: Option<enums::ReplyMarkup>,
+) -> functions::messages::EditMessage {
+    functions::messages::EditMessage {
+        no_webpage: false,
+        invert_media: false,
+        peer,
+        id,
+        message: None,
+        media,
+        reply_markup,
+        entities: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        quick_reply_shortcut_id: None,
+        rich_message: None,
     }
 }
 

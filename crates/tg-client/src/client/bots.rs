@@ -488,10 +488,7 @@ impl Client {
         message: impl Into<InputMessage>,
     ) -> Result<(), Error> {
         let message = self.with_defaults(message.into());
-        let dc_id = match id {
-            enums::InputBotInlineMessageID::InputBotInlineMessageID(id) => id.dc_id,
-            enums::InputBotInlineMessageID::InputBotInlineMessageID64(id) => id.dc_id,
-        };
+        let dc_id = inline_dc(id);
         let request = functions::messages::EditInlineBotMessage {
             no_webpage: message.no_webpage,
             invert_media: message.invert_media,
@@ -503,6 +500,47 @@ impl Client {
             rich_message: message.rich.clone(),
         };
         self.invoke_in_dc(dc_id, &request).await?;
+        Ok(())
+    }
+
+    /// From a bot: changes only the buttons of a message sent through it
+    /// inline, keeping its text; `None` takes them away.
+    pub async fn edit_inline_reply_markup(
+        &self,
+        id: &enums::InputBotInlineMessageID,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<(), Error> {
+        self.edit_inline_only(id, None, reply_markup).await
+    }
+
+    /// From a bot: changes only the media of a message sent through it
+    /// inline, keeping its caption, with the buttons given.
+    pub async fn edit_inline_media(
+        &self,
+        id: &enums::InputBotInlineMessageID,
+        media: impl Into<enums::InputMedia>,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<(), Error> {
+        self.edit_inline_only(id, Some(media.into()), reply_markup).await
+    }
+
+    async fn edit_inline_only(
+        &self,
+        id: &enums::InputBotInlineMessageID,
+        media: Option<enums::InputMedia>,
+        reply_markup: Option<enums::ReplyMarkup>,
+    ) -> Result<(), Error> {
+        let request = functions::messages::EditInlineBotMessage {
+            no_webpage: false,
+            invert_media: false,
+            id: id.clone(),
+            message: None,
+            media,
+            reply_markup,
+            entities: None,
+            rich_message: None,
+        };
+        self.invoke_in_dc(inline_dc(id), &request).await?;
         Ok(())
     }
 
@@ -651,6 +689,14 @@ pub struct BotInfo {
     pub about: String,
     /// What an empty chat with it shows.
     pub description: String,
+}
+
+/// The data centre that holds a message sent inline.
+pub(super) fn inline_dc(id: &enums::InputBotInlineMessageID) -> i32 {
+    match id {
+        enums::InputBotInlineMessageID::InputBotInlineMessageID(id) => id.dc_id,
+        enums::InputBotInlineMessageID::InputBotInlineMessageID64(id) => id.dc_id,
+    }
 }
 
 #[cfg(test)]
