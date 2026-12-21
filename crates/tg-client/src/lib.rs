@@ -139,3 +139,8 @@ pub use file_id::FileId;
 pub use peers::{CachedPeer, ChatFlags, PeerCache, PeerId, PeerKind};
 pub use session::SessionData;
 pub use updates::{Update, UpdateState};
+
+/// The examples in the README, compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

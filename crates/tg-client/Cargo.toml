@@ -1,14 +1,14 @@
 [package]
 name = "tg-client"
-description = "An async Telegram client: connections, requests, flood waits and data-centre migration"
+description = "Async Telegram client for user accounts and bots over MTProto: messages, files, updates, secret chats"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-keywords.workspace = true
+keywords = ["telegram", "mtproto", "userbot", "client", "async"]
 categories.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 
 [features]
 default = []

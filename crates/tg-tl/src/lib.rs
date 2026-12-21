@@ -387,3 +387,8 @@ impl<T: CollectPeers + ?Sized> CollectPeers for Box<T> {
 impl<T: RemoteCall + ?Sized> RemoteCall for &T {
     type Return = T::Return;
 }
+
+/// The examples in the README, compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

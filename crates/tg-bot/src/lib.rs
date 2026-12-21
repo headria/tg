@@ -82,3 +82,8 @@ pub use polling::Poller;
 #[cfg(feature = "sqlite")]
 pub use rusqlite;
 pub use types::{ChatId, MessageOrTrue, ParseMode, ReplyMarkup};
+
+/// The examples in the README, compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

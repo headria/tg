@@ -1,14 +1,14 @@
 [package]
 name = "tg-mcp"
-description = "A Model Context Protocol server for a Telegram user account, so that AI assistants can read its chats and, when allowed, write in them"
+description = "Telegram MCP server: lets Claude and other AI assistants read and, if allowed, write a user account's chats"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-keywords = ["telegram", "mcp", "ai", "mtproto", "llm"]
+keywords = ["telegram", "mcp", "ai", "claude", "llm"]
 categories.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 
 [features]
 default = ["http"]

@@ -1,6 +1,6 @@
 [package]
 name = "tg-mtproto"
-description = "The MTProto 2.0 protocol without IO: transports, key exchange and encrypted sessions"
+description = "Telegram's MTProto 2.0 protocol without IO: transports, key exchange and encrypted sessions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 
 [dependencies]
 tg-tl.workspace = true

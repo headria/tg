@@ -1,14 +1,14 @@
 [package]
 name = "tg-bot"
-description = "Telegram's Bot API over HTTPS: every type and method, generated from the API's documentation"
+description = "Async Telegram Bot API framework: every type and method, dispatcher, sessions, conversations, menus, webhooks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-keywords.workspace = true
+keywords = ["telegram", "bot", "telegram-bot", "bot-api", "async"]
 categories.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 
 [features]
 # The `filters::regex` filter.

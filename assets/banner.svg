@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" role="img" aria-label="tg: Telegram for Rust. User accounts, bots and AI assistants.">
+  <rect width="1200" height="300" rx="20" fill="#14212b"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <text x="72" y="168" font-size="132" font-weight="700" fill="#ffffff">tg</text>
+    <rect x="248" y="72" width="6" height="104" fill="#f0824a"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="290" y="118" font-size="46" font-weight="700" fill="#ffffff">Telegram for Rust</text>
+    <text x="290" y="168" font-size="27" fill="#a9bccb">User accounts, bots and AI assistants, in one async library</text>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" fill="#7fc4ee">
+    <text x="72" y="244">MTProto 2.0</text>
+    <text x="290" y="244">API layer 237</text>
+    <text x="530" y="244">Bot API 10.5</text>
+    <text x="760" y="244">MCP server</text>
+    <text x="960" y="244">pure Rust</text>
+  </g>
+</svg>
