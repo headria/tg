@@ -46,6 +46,26 @@ pub mod storage;
 pub mod text;
 mod updates;
 
+/// Waits until the program is asked to stop: Ctrl-C, or on Unix SIGTERM
+/// too. For [`Dispatcher::run_until`](dispatcher::Dispatcher::run_until),
+/// as Kurigram's `idle` is used.
+pub async fn idle() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate()).expect("a SIGTERM handler");
+        let mut interrupt = signal(SignalKind::interrupt()).expect("a SIGINT handler");
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 pub use client::ServerSalt;
 pub use client::{file_key_of, media_of, SecretChats, SecretEvent, SecretFile};
 pub use client::{login_token_of, AppUpdate, Country, DeepLinkInfo, LangPack, LangString, NearestDc, UserNote};

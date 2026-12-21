@@ -189,6 +189,8 @@ pub struct Download {
     next_offset: i64,
     /// Where the next part to hand out starts.
     read_offset: i64,
+    /// Where the first part handed out started.
+    start: i64,
     /// Parts that arrived before those in front of them. A failure counts
     /// only when its part is next, since parts past the end may fail.
     waiting: BTreeMap<i64, Result<Vec<u8>, Error>>,
@@ -245,6 +247,16 @@ impl Download {
         }
     }
 
+    /// How many bytes were handed out so far.
+    pub fn downloaded(&self) -> u64 {
+        (self.read_offset - self.start) as u64
+    }
+
+    /// The file's size, once known.
+    pub fn size(&self) -> Option<u64> {
+        self.end.map(|end| (end - self.start).max(0) as u64)
+    }
+
     fn hand_out(&mut self, part: Vec<u8>) -> Option<Vec<u8>> {
         self.read_offset += part.len() as i64;
         let last = (part.len() as i64) < DOWNLOAD_PART as i64 || self.end.is_some_and(|end| self.read_offset >= end);
@@ -279,6 +291,7 @@ impl Client {
             tasks: JoinSet::new(),
             next_offset: 0,
             read_offset: 0,
+            start: 0,
             waiting: BTreeMap::new(),
             end: location.size.and_then(|size| i64::try_from(size).ok()),
         }
@@ -301,6 +314,7 @@ impl Client {
         let start = first.saturating_mul(part_size);
         // The first part comes from here, and the rest follow it.
         download.read_offset = start;
+        download.start = start;
         if let Some(limit) = limit {
             let stop = start.saturating_add(i64::try_from(limit).unwrap_or(i64::MAX).saturating_mul(part_size));
             download.end = Some(download.end.map_or(stop, |end| end.min(stop)));
@@ -313,25 +327,62 @@ impl Client {
 
     /// Downloads a whole file into memory.
     pub async fn download_to_vec(&self, location: &FileLocation) -> Result<Vec<u8>, Error> {
+        self.download_to_vec_with_progress(location, |_, _| true).await
+    }
+
+    /// [`download_to_vec`](Self::download_to_vec), calling `progress` with
+    /// the bytes downloaded and the file's size (when known) after each
+    /// part. It returns `false` to stop the download, which then ends
+    /// with [`Error::Stopped`].
+    pub async fn download_to_vec_with_progress(
+        &self,
+        location: &FileLocation,
+        mut progress: impl FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<Vec<u8>, Error> {
         let mut out = Vec::with_capacity(location.size.unwrap_or(0).min(64 << 20) as usize);
         let mut download = self.download(location);
         while let Some(part) = download.next().await? {
             out.extend_from_slice(&part);
+            if !progress(download.downloaded(), download.size().or(location.size)) {
+                return Err(Error::Stopped);
+            }
         }
         Ok(out)
     }
 
     /// Downloads a file to a path. Returns its size.
     pub async fn download_to_file(&self, location: &FileLocation, path: impl AsRef<Path>) -> Result<u64, Error> {
+        self.download_to_file_with_progress(location, path, |_, _| true).await
+    }
+
+    /// [`download_to_file`](Self::download_to_file), with `progress` as for
+    /// [`download_to_vec_with_progress`](Self::download_to_vec_with_progress).
+    /// A download that is stopped, or fails, leaves no file behind.
+    pub async fn download_to_file_with_progress(
+        &self,
+        location: &FileLocation,
+        path: impl AsRef<Path>,
+        mut progress: impl FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<u64, Error> {
+        let path = path.as_ref();
         let mut file = tokio::fs::File::create(path).await?;
-        let mut written = 0u64;
         let mut download = self.download(location);
-        while let Some(part) = download.next().await? {
-            file.write_all(&part).await?;
-            written += part.len() as u64;
+        let result: Result<u64, Error> = async {
+            while let Some(part) = download.next().await? {
+                file.write_all(&part).await?;
+                if !progress(download.downloaded(), download.size().or(location.size)) {
+                    return Err(Error::Stopped);
+                }
+            }
+            file.flush().await?;
+            Ok(download.downloaded())
         }
-        file.flush().await?;
-        Ok(written)
+        .await;
+        if result.is_err() {
+            drop(file);
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        result
     }
 
     /// One part of a file, following the file to its data centre, or to
@@ -453,12 +504,35 @@ impl Client {
 
     /// Uploads bytes as a file, to attach to a message or set as a photo.
     pub async fn upload_bytes(&self, name: &str, data: Vec<u8>) -> Result<enums::InputFile, Error> {
+        self.upload_bytes_with_progress(name, data, |_, _| true).await
+    }
+
+    /// [`upload_bytes`](Self::upload_bytes), calling `progress` with the
+    /// bytes sent and the file's size as each part is saved. It returns
+    /// `false` to stop the upload, which then ends with [`Error::Stopped`].
+    pub async fn upload_bytes_with_progress(
+        &self,
+        name: &str,
+        data: Vec<u8>,
+        progress: impl FnMut(u64, u64) -> bool,
+    ) -> Result<enums::InputFile, Error> {
         let size = data.len() as u64;
-        self.upload_stream(name, size, std::io::Cursor::new(data)).await
+        self.upload_stream_with_progress(name, size, std::io::Cursor::new(data), progress)
+            .await
     }
 
     /// Uploads a file from a path. The name sent is the path's file name.
     pub async fn upload_file(&self, path: impl AsRef<Path>) -> Result<enums::InputFile, Error> {
+        self.upload_file_with_progress(path, |_, _| true).await
+    }
+
+    /// [`upload_file`](Self::upload_file), with `progress` as for
+    /// [`upload_bytes_with_progress`](Self::upload_bytes_with_progress).
+    pub async fn upload_file_with_progress(
+        &self,
+        path: impl AsRef<Path>,
+        progress: impl FnMut(u64, u64) -> bool,
+    ) -> Result<enums::InputFile, Error> {
         let path = path.as_ref();
         let file = tokio::fs::File::open(path).await?;
         let size = file.metadata().await?.len();
@@ -466,7 +540,7 @@ impl Client {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.upload_stream(&name, size, file).await
+        self.upload_stream_with_progress(&name, size, file, progress).await
     }
 
     /// Uploads `size` bytes from a reader, several parts at a time.
@@ -474,7 +548,20 @@ impl Client {
         &self,
         name: &str,
         size: u64,
+        reader: impl AsyncRead + Unpin,
+    ) -> Result<enums::InputFile, Error> {
+        self.upload_stream_with_progress(name, size, reader, |_, _| true).await
+    }
+
+    /// [`upload_stream`](Self::upload_stream), with `progress` as for
+    /// [`upload_bytes_with_progress`](Self::upload_bytes_with_progress).
+    /// Parts on their way when it stops are let go.
+    pub async fn upload_stream_with_progress(
+        &self,
+        name: &str,
+        size: u64,
         mut reader: impl AsyncRead + Unpin,
+        mut progress: impl FnMut(u64, u64) -> bool,
     ) -> Result<enums::InputFile, Error> {
         let parts = size.div_ceil(UPLOAD_PART as u64).max(1);
         if parts > MAX_PARTS {
@@ -483,7 +570,16 @@ impl Client {
         let big = size > BIG_FILE;
         let file_id = i64::from_le_bytes(tg_crypto::random_array());
 
-        let mut tasks: JoinSet<Result<(), Error>> = JoinSet::new();
+        let mut tasks: JoinSet<Result<u64, Error>> = JoinSet::new();
+        let mut sent = 0u64;
+        let mut saved = |sent_now: u64, sent: &mut u64| {
+            *sent += sent_now;
+            if progress(*sent, size) {
+                Ok(())
+            } else {
+                Err(Error::Stopped)
+            }
+        };
         for part in 0..parts {
             let len = if part + 1 == parts {
                 (size - part * UPLOAD_PART as u64) as usize
@@ -494,7 +590,7 @@ impl Client {
             reader.read_exact(&mut bytes).await?;
 
             while tasks.len() >= PARALLEL {
-                join_one(&mut tasks).await?;
+                saved(join_one(&mut tasks).await?, &mut sent)?;
             }
             let client = self.clone();
             let part = part as i32;
@@ -517,14 +613,14 @@ impl Client {
                     client.invoke(&request).await?
                 };
                 if saved {
-                    Ok(())
+                    Ok(len as u64)
                 } else {
                     Err(Error::Unexpected("a part that the server didn't save"))
                 }
             });
         }
         while !tasks.is_empty() {
-            join_one(&mut tasks).await?;
+            saved(join_one(&mut tasks).await?, &mut sent)?;
         }
 
         let name = name.to_owned();
@@ -549,11 +645,12 @@ impl Client {
     }
 }
 
-async fn join_one(tasks: &mut JoinSet<Result<(), Error>>) -> Result<(), Error> {
+/// The bytes of the next part to be saved.
+async fn join_one(tasks: &mut JoinSet<Result<u64, Error>>) -> Result<u64, Error> {
     match tasks.join_next().await {
         Some(Ok(result)) => result,
         Some(Err(panic)) => std::panic::resume_unwind(panic.into_panic()),
-        None => Ok(()),
+        None => Ok(0),
     }
 }
 

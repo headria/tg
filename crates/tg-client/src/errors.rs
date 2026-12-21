@@ -132,6 +132,9 @@ pub enum Error {
     },
     /// A secret chat's message or key exchange was refused.
     Secret(crate::secret_chat::SecretError),
+    /// A transfer's progress callback stopped it (as Kurigram's
+    /// `stop_transmission` does).
+    Stopped,
 }
 
 impl fmt::Display for Error {
@@ -163,6 +166,7 @@ impl fmt::Display for Error {
             Self::Storage(e) => write!(f, "session storage: {e}"),
             Self::CdnHashMismatch { offset } => write!(f, "the CDN's part at {offset} doesn't match its hash"),
             Self::Secret(e) => write!(f, "{e}"),
+            Self::Stopped => f.write_str("the transfer was stopped"),
         }
     }
 }

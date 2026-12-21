@@ -1025,6 +1025,8 @@ impl Dispatcher {
 
     /// Reads the client's updates and handles them, for good: it returns
     /// only if the account can't be found out.
+    ///
+    /// To run until Ctrl-C: `dispatcher.run_until(client, tg_client::idle()).await`.
     pub async fn run(self, client: Client) -> Result<(), Error> {
         self.run_until(client, std::future::pending()).await
     }
@@ -1186,4 +1188,59 @@ async fn dispatch_event(
             Err(error) => on_error(error),
         }
     }
+}
+
+/// Runs several clients' dispatchers at once until `shutdown` completes,
+/// as Kurigram's `compose` does, then stops them all, each as
+/// [`Dispatcher::run_until`] stops. If one fails as it starts, the others
+/// are stopped too and its error is returned.
+///
+/// ```no_run
+/// # async fn example(bot: tg_client::Client, user: tg_client::Client) -> Result<(), tg_client::Error> {
+/// use tg_client::dispatcher::{compose, Dispatcher};
+///
+/// compose(vec![(Dispatcher::new(), bot), (Dispatcher::new(), user)], tg_client::idle()).await
+/// # }
+/// ```
+pub async fn compose(runs: Vec<(Dispatcher, Client)>, shutdown: impl Future<Output = ()>) -> Result<(), Error> {
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let mut running = tokio::task::JoinSet::new();
+    for (dispatcher, client) in runs {
+        let mut stopping = stopping.clone();
+        running.spawn(async move {
+            let stopped = async move {
+                let _ = stopping.wait_for(|stop| *stop).await;
+            };
+            dispatcher.run_until(client, stopped).await
+        });
+    }
+    tokio::pin!(shutdown);
+    let mut failed = None;
+    loop {
+        tokio::select! {
+            () = &mut shutdown, if failed.is_none() => {
+                let _ = stop.send(true);
+                break;
+            }
+            joined = running.join_next() => match joined {
+                None => break,
+                Some(Ok(Ok(()))) => {}
+                Some(Ok(Err(error))) => {
+                    let _ = stop.send(true);
+                    failed.get_or_insert(error);
+                }
+                Some(Err(panic)) => std::panic::resume_unwind(panic.into_panic()),
+            },
+        }
+    }
+    while let Some(joined) = running.join_next().await {
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                failed.get_or_insert(error);
+            }
+            Err(panic) => std::panic::resume_unwind(panic.into_panic()),
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }

@@ -885,6 +885,13 @@ impl Client {
         state.others.clear();
     }
 
+    /// Closes the connection and opens it again at once, as Kurigram's
+    /// `restart` does: for a connection that seems stuck.
+    pub async fn reconnect(&self) -> Result<(), Error> {
+        self.disconnect().await;
+        self.ping().await.map(drop)
+    }
+
     /// Runs a request on a given data centre, such as the one that holds a
     /// file. A connection there is opened on first use, with a key of its
     /// own, and signed in as the same account by copying the authorization

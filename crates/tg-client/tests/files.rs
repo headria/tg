@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use tg_client::{Client, Error, FileLocation};
+use tg_tl::mtproto::functions as mt_fn;
 use tg_tl::{enums, functions, types, Cursor, Deserializable, Serializable};
 
 const ME: i64 = 1000;
@@ -59,6 +60,12 @@ struct Fakes {
     seen: Arc<Mutex<Seen>>,
 }
 
+/// What the fakes answer when a request's caller stopped waiting, as
+/// when a transfer is stopped with parts on their way.
+fn dropped() -> Vec<Action> {
+    vec![Action::Result(0xcd78e586u32.to_le_bytes().to_vec())]
+}
+
 /// DC 2 is the account's, and sends files to DC 4, which holds `file`.
 async fn fakes(file: Vec<u8>) -> Fakes {
     let seen: Arc<Mutex<Seen>> = Arc::default();
@@ -90,6 +97,8 @@ async fn fakes(file: Vec<u8>) -> Fakes {
             seen.parts.insert((file_id, part), bytes);
             seen.big_totals.push(total);
             vec![Action::Result(true.to_bytes())]
+        } else if call.is::<mt_fn::RpcDropAnswer>() {
+            dropped()
         } else {
             panic!("an unexpected request on DC 2");
         }
@@ -106,6 +115,9 @@ async fn fakes(file: Vec<u8>) -> Fakes {
             log.lock().unwrap().imports += 1;
             authorized = true;
             return vec![Action::Result(authorization())];
+        }
+        if call.is::<mt_fn::RpcDropAnswer>() {
+            return dropped();
         }
         assert!(call.is::<functions::upload::GetFile>(), "an unexpected request on DC 4");
         if !authorized {
@@ -316,4 +328,139 @@ async fn some_parts_from_anywhere_in_the_file() {
 
     // With the size, only the parts asked for were read: 2, then 1.
     assert_eq!(reads() - before, 3);
+}
+
+#[tokio::test]
+async fn downloads_say_how_far_they_are_and_can_be_stopped() {
+    let file = content(2 * MIB + MIB / 2);
+    let fakes = fakes(file.clone()).await;
+    let client = client(&fakes).await;
+
+    let mut seen = Vec::new();
+    let got = client
+        .download_to_vec_with_progress(&location(Some(4), Some(file.len() as u64)), |done, total| {
+            seen.push((done, total));
+            true
+        })
+        .await
+        .unwrap();
+    assert!(got == file);
+    let size = Some(file.len() as u64);
+    assert_eq!(
+        seen,
+        [(MIB as u64, size), (2 * MIB as u64, size), (file.len() as u64, size)]
+    );
+
+    // The size not known: found by the end.
+    let mut last = None;
+    client
+        .download_to_vec_with_progress(&location(Some(4), None), |done, total| {
+            last = Some((done, total));
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(last, Some((file.len() as u64, size)));
+
+    // Into memory, stopped after the first part.
+    let mut calls = 0;
+    let stopped = client
+        .download_to_vec_with_progress(&location(Some(4), None), |_, _| {
+            calls += 1;
+            false
+        })
+        .await;
+    assert!(matches!(stopped, Err(Error::Stopped)), "{stopped:?}");
+    assert_eq!(calls, 1);
+
+    // Stopped after the first part: an error, and no file left.
+    let path = std::env::temp_dir().join(format!("tg-stopped-{}.bin", std::process::id()));
+    let mut calls = 0;
+    let stopped = client
+        .download_to_file_with_progress(&location(Some(4), None), &path, |_, _| {
+            calls += 1;
+            false
+        })
+        .await;
+    assert!(matches!(stopped, Err(Error::Stopped)), "{stopped:?}");
+    assert_eq!(calls, 1);
+    assert!(!path.exists());
+    assert_eq!(Error::Stopped.to_string(), "the transfer was stopped");
+
+    // Carried on: the whole file, and its size.
+    let written = client
+        .download_to_file_with_progress(&location(Some(4), None), &path, |_, _| true)
+        .await
+        .unwrap();
+    assert_eq!(written, file.len() as u64);
+    assert!(std::fs::read(&path).unwrap() == file);
+    std::fs::remove_file(&path).unwrap();
+
+    // A stream says the same.
+    let mut download = client
+        .download_parts(&location(Some(4), Some(file.len() as u64)), 1, None)
+        .unwrap();
+    assert_eq!(
+        (download.downloaded(), download.size()),
+        (0, Some(file.len() as u64 - MIB as u64))
+    );
+    download.next().await.unwrap().unwrap();
+    assert_eq!(download.downloaded(), MIB as u64);
+}
+
+#[tokio::test]
+async fn uploads_say_how_far_they_are_and_can_be_stopped() {
+    let fakes = fakes(Vec::new()).await;
+    let client = client(&fakes).await;
+    let file = content(MIB + MIB / 5);
+    let size = file.len() as u64;
+
+    let mut seen = Vec::new();
+    client
+        .upload_bytes_with_progress("a.bin", file.clone(), |sent, total| {
+            seen.push((sent, total));
+            true
+        })
+        .await
+        .unwrap();
+    // Parts are saved in whatever order they finish: the counts grow by a
+    // part each time, to the whole.
+    assert_eq!(seen.len(), 3);
+    assert!(seen.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert!(seen.iter().all(|(_, total)| *total == size));
+    assert_eq!(seen.last(), Some(&(size, size)));
+
+    let path = std::env::temp_dir().join(format!("tg-upload-progress-{}.bin", std::process::id()));
+    std::fs::write(&path, &file).unwrap();
+    let mut calls = 0;
+    let stopped = client
+        .upload_file_with_progress(&path, |_, _| {
+            calls += 1;
+            false
+        })
+        .await;
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(stopped, Err(Error::Stopped)), "{stopped:?}");
+    assert_eq!(calls, 1);
+
+    // Stopped at once, a long upload sends no more than the parts on
+    // their way at the time.
+    let before = fakes.seen.lock().unwrap().parts.len();
+    let stopped = client
+        .upload_bytes_with_progress("long.bin", content(4 * MIB), |_, _| false)
+        .await;
+    assert!(matches!(stopped, Err(Error::Stopped)), "{stopped:?}");
+    let sent = fakes.seen.lock().unwrap().parts.len() - before;
+    assert!(sent <= 4, "{sent} of 8 parts sent");
+
+    // An empty file is one part of nothing.
+    let mut seen = Vec::new();
+    client
+        .upload_bytes_with_progress("empty", Vec::new(), |sent, total| {
+            seen.push((sent, total));
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(seen, [(0, 0)]);
 }
