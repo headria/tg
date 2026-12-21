@@ -4,21 +4,29 @@
 //! Requests reach it through a channel, and each gets its answer through a
 //! channel of its own, so any number of tasks can make requests at once and
 //! share one connection.
+//!
+//! With perfect forward secrecy the session is under a temporary key, bound
+//! to the permanent one. Before it expires the task makes the next one on a
+//! connection of its own, binds it there, says there which application this
+//! is, and moves over once the requests on their way have their answers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{interval_at, sleep, sleep_until, Instant, MissedTickBehavior};
+use tokio::time::{interval_at, sleep, sleep_until, timeout, Instant, MissedTickBehavior};
 
+use tg_crypto::rsa::PublicKey;
+use tg_crypto::AuthKey;
 use tg_mtproto::mtp::{Event, Mtp, RequestError, RequestId};
-use tg_mtproto::transport;
+use tg_mtproto::{bind, transport};
 use tg_tl::mtproto::{enums, functions, types};
 use tg_tl::{Deserializable, Serializable};
 
-use crate::connection::{Connection, Connector};
+use crate::connection::{create_auth_key, timed_out, Connection, Connector};
 use crate::Error;
 
 /// How long the server may hold a long poll open, over HTTP.
@@ -32,6 +40,14 @@ const POLL_SPACING: Duration = Duration::from_millis(250);
 const PING_DISCONNECT_MARGIN: Duration = Duration::from_secs(15);
 /// How many times in a row the connection may fail before the task gives up.
 const MAX_FAILURES: u32 = 5;
+/// How long the requests on their way may take to be answered under the
+/// old temporary key, once the next one is ready. Those that take longer
+/// are sent again under the new one.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait to try again after the next temporary key failed.
+const RENEW_RETRY: Duration = Duration::from_secs(5);
+/// The most time before a temporary key expires that the next one is made.
+const MAX_RENEW_MARGIN: Duration = Duration::from_secs(60 * 60);
 
 type Reply = oneshot::Sender<Result<Vec<u8>, Error>>;
 
@@ -56,21 +72,173 @@ struct Request {
 #[derive(Clone)]
 pub(crate) struct SenderHandle {
     requests: mpsc::UnboundedSender<Request>,
-    _task: Arc<AbortOnDrop>,
+    /// The temporary key in use, or 0.
+    temp_key_id: Arc<AtomicI64>,
+    _task: Arc<AbortOnDrop<()>>,
 }
 
-struct AbortOnDrop(JoinHandle<()>);
+struct AbortOnDrop<T>(JoinHandle<T>);
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
 
+/// What it takes to make temporary keys, for perfect forward secrecy.
+#[derive(Clone)]
+pub(crate) struct TempKeys {
+    /// The key that they are bound to.
+    pub perm_key: AuthKey,
+    /// How long each lives.
+    pub lifetime: Duration,
+    /// The data centre's number in the key exchange.
+    pub dc: i32,
+    /// The public keys for the key exchange, if not Telegram's.
+    pub server_keys: Option<Vec<PublicKey>>,
+    /// How long each step may take.
+    pub step_timeout: Duration,
+}
+
+/// A temporary key that is bound, and its session.
+pub(crate) struct Bound {
+    mtp: Mtp,
+    /// When the server forgets the key.
+    expires: Instant,
+    /// Whether the session has said which application this is.
+    inited: bool,
+    /// What arrived along the way that answers nothing.
+    events: Vec<Event>,
+}
+
+impl TempKeys {
+    /// Makes a temporary key on `conn`, which nothing else uses yet, and
+    /// binds it. With `init_prefix` it also says which application this is,
+    /// so that requests can move over without saying it again.
+    pub async fn create(&self, conn: &mut Connection, init_prefix: Option<&[u8]>) -> Result<Bound, Error> {
+        let expires_in = expires_in(self.lifetime);
+        let started = Instant::now();
+        let finished = create_auth_key(
+            conn,
+            self.dc,
+            self.server_keys.clone(),
+            self.step_timeout,
+            Some(expires_in),
+        )
+        .await?;
+        let server_now = unix_now() + i64::from(finished.time_offset);
+        let expires_at = i32::try_from(server_now + i64::from(expires_in)).unwrap_or(i32::MAX);
+        let mut mtp = Mtp::new(finished.auth_key, finished.first_salt, finished.time_offset);
+        let mut events = Vec::new();
+
+        let request = mtp.enqueue_bind(self.perm_key.clone(), expires_at);
+        let result = run_alone(conn, &mut mtp, request, &mut events, self.step_timeout).await?;
+        if !bool::from_bytes(&result)? {
+            return Err(Error::Unexpected("the server refused to bind the temporary key"));
+        }
+        let inited = match init_prefix {
+            Some(prefix) => {
+                let mut body = prefix.to_vec();
+                tg_tl::functions::help::GetNearestDc {}.serialize(&mut body);
+                let request = mtp.enqueue(body);
+                run_alone(conn, &mut mtp, request, &mut events, self.step_timeout).await?;
+                true
+            }
+            None => false,
+        };
+        Ok(Bound {
+            mtp,
+            expires: started + Duration::from_secs(expires_in as u64),
+            inited,
+            events,
+        })
+    }
+}
+
+/// A key's lifetime in whole seconds, as the key exchange names it.
+fn expires_in(lifetime: Duration) -> i32 {
+    i32::try_from(lifetime.as_secs()).unwrap_or(i32::MAX).max(1)
+}
+
+/// When to start making the key after one that expires at `expires`: a
+/// quarter of its life before, and no more than an hour before.
+fn renew_time(expires: Instant, lifetime: Duration) -> Instant {
+    let margin = (lifetime / 4).min(MAX_RENEW_MARGIN);
+    expires.checked_sub(margin).unwrap_or(expires)
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+/// Runs one request on a connection that no task serves yet. What else
+/// arrives goes into `events`.
+async fn run_alone(
+    conn: &mut Connection,
+    mtp: &mut Mtp,
+    request: RequestId,
+    events: &mut Vec<Event>,
+    step_timeout: Duration,
+) -> Result<Vec<u8>, Error> {
+    loop {
+        while let Some(packet) = mtp.poll_outgoing() {
+            conn.send(&packet).await?;
+        }
+        if conn.needs_poll() {
+            let packet = mtp.encrypt_service(&http_wait());
+            conn.send(&packet).await?;
+        }
+        let packet = timeout(step_timeout, conn.recv())
+            .await
+            .map_err(|_| timed_out("binding the temporary key"))??;
+        if packet.is_empty() {
+            continue;
+        }
+        let mut answer = None;
+        for event in mtp.process(&packet)? {
+            match event {
+                Event::Response { request: id, result } if id == request => answer = Some(result),
+                other => events.push(other),
+            }
+        }
+        if let Some(result) = answer {
+            return result.map_err(Error::from);
+        }
+    }
+}
+
+fn http_wait() -> Vec<u8> {
+    let wait: enums::HttpWait = types::HttpWait {
+        max_delay: 0,
+        wait_after: 0,
+        max_wait: HTTP_MAX_WAIT_MS,
+    }
+    .into();
+    wait.to_bytes()
+}
+
+/// The key that a sender's session is under.
+pub(crate) enum Keying {
+    /// The permanent key itself.
+    Permanent(Box<Mtp>),
+    /// A temporary key, bound to the permanent one, and how to make the next.
+    Temporary(Box<(TempKeys, Bound)>),
+}
+
+/// The next temporary key, made and bound, with its connection.
+type Renewed = (Connection, Bound);
+
 impl SenderHandle {
     /// Whether the task has stopped, so that a new one is needed.
     pub fn is_closed(&self) -> bool {
         self.requests.is_closed()
+    }
+
+    /// The id of the temporary key that the session is under, if it is under one.
+    pub fn temp_key_id(&self) -> Option<i64> {
+        Some(self.temp_key_id.load(Ordering::Relaxed)).filter(|id| *id != 0)
     }
 
     /// Sends a serialized request and waits for its serialized result.
@@ -88,13 +256,23 @@ pub(crate) fn spawn(
     dc_id: i32,
     connector: Connector,
     conn: Connection,
-    mtp: Mtp,
+    keying: Keying,
     ping_interval: Duration,
     init_prefix: Arc<[u8]>,
     updates: mpsc::Sender<RawUpdate>,
 ) -> SenderHandle {
     let (requests_tx, requests) = mpsc::unbounded_channel();
-    let sender = Sender {
+    let (mtp, temp) = match keying {
+        Keying::Permanent(mtp) => (*mtp, None),
+        Keying::Temporary(temp) => {
+            let (keys, bound) = *temp;
+            // Taken over below, with what came along.
+            let placeholder = Mtp::new(keys.perm_key.clone(), 0, 0);
+            (placeholder, Some((keys, bound)))
+        }
+    };
+    let temp_key_id = Arc::new(AtomicI64::new(0));
+    let mut sender = Sender {
         dc_id,
         connector,
         conn,
@@ -110,9 +288,22 @@ pub(crate) fn spawn(
         ping: None,
         failures: 0,
         next_poll: Instant::now(),
+        temp_keys: None,
+        renew_at: None,
+        renewal: None,
+        ready: None,
+        drain_until: Instant::now(),
+        held: Vec::new(),
+        unbound: false,
+        temp_key_id: temp_key_id.clone(),
     };
+    if let Some((keys, bound)) = temp {
+        sender.temp_keys = Some(keys);
+        sender.use_bound(bound);
+    }
     SenderHandle {
         requests: requests_tx,
+        temp_key_id,
         _task: Arc::new(AbortOnDrop(tokio::spawn(sender.run()))),
     }
 }
@@ -141,6 +332,23 @@ struct Sender {
     failures: u32,
     /// When the next long poll may be sent.
     next_poll: Instant,
+    /// How to make temporary keys, when the session is under one.
+    temp_keys: Option<TempKeys>,
+    /// When to start making the next temporary key.
+    renew_at: Option<Instant>,
+    /// The next temporary key, being made on a connection of its own.
+    renewal: Option<AbortOnDrop<Result<Renewed, Error>>>,
+    /// The next temporary key, once it is ready, waiting for the answers to
+    /// the requests on their way.
+    ready: Option<Renewed>,
+    /// When the session moves to the key in `ready`, answers or not.
+    drain_until: Instant,
+    /// Requests that came while `ready` waits. They go under the new key.
+    held: Vec<Request>,
+    /// Whether the server said that the temporary key is not bound.
+    unbound: bool,
+    /// The temporary key in use, for the handles.
+    temp_key_id: Arc<AtomicI64>,
 }
 
 impl Sender {
@@ -149,8 +357,24 @@ impl Sender {
         pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             match self.step(&mut pings).await {
+                Ok(true) if std::mem::take(&mut self.unbound) => {
+                    let error = Error::Unexpected("the server says that the temporary key is not bound");
+                    if let Err(error) = self.renew_now(error).await {
+                        self.fail_all(error);
+                        return;
+                    }
+                    pings.reset();
+                }
                 Ok(true) => {}
                 Ok(false) => return,
+                // The server forgot the temporary key, as it may at any time.
+                Err(error @ Error::Transport(transport::Error::Status(-404))) if self.temp_keys.is_some() => {
+                    if let Err(error) = self.renew_now(error).await {
+                        self.fail_all(error);
+                        return;
+                    }
+                    pings.reset();
+                }
                 Err(error) => {
                     if let Err(error) = self.reconnect(error).await {
                         self.fail_all(error);
@@ -166,25 +390,24 @@ impl Sender {
     /// can make requests any more.
     async fn step(&mut self, pings: &mut tokio::time::Interval) -> Result<bool, Error> {
         self.cancel_abandoned();
+        self.switch_if_ready();
         while let Some(packet) = self.mtp.poll_outgoing() {
             self.conn.send(&packet).await?;
         }
         if self.conn.needs_poll() && Instant::now() >= self.next_poll {
-            let wait: enums::HttpWait = types::HttpWait {
-                max_delay: 0,
-                wait_after: 0,
-                max_wait: HTTP_MAX_WAIT_MS,
-            }
-            .into();
-            let packet = self.mtp.encrypt_service(&wait.to_bytes());
+            let packet = self.mtp.encrypt_service(&http_wait());
             self.conn.send(&packet).await?;
             self.next_poll = Instant::now() + POLL_SPACING;
         }
 
         let polled = self.conn.is_polled();
         let poll_is_due = self.conn.needs_poll();
+        let renew_at = self.renew_at;
+        let renewing = self.renewal.is_some();
+        let switch_at = self.ready.as_ref().map(|_| self.drain_until);
         tokio::select! {
             request = self.requests.recv() => match request {
+                Some(request) if self.ready.is_some() => self.held.push(request),
                 Some(request) => self.enqueue(request),
                 None => return Ok(false),
             },
@@ -211,6 +434,19 @@ impl Sender {
                 self.ping = Some(request);
             }
             _ = sleep_until(self.next_poll), if poll_is_due => {}
+            _ = sleep_until(renew_at.unwrap_or_else(Instant::now)), if renew_at.is_some() => self.start_renewal(),
+            result = wait_for(&mut self.renewal), if renewing => {
+                self.renewal = None;
+                match result {
+                    Ok(ready) => {
+                        self.ready = Some(ready);
+                        self.drain_until = Instant::now() + DRAIN_TIMEOUT;
+                    }
+                    // The current key still works for a while.
+                    Err(_) => self.renew_at = Some(Instant::now() + RENEW_RETRY),
+                }
+            }
+            _ = sleep_until(switch_at.unwrap_or_else(Instant::now)), if switch_at.is_some() => {}
         }
         Ok(true)
     }
@@ -229,6 +465,89 @@ impl Sender {
             self.waiters.remove(&request);
             self.with_init.remove(&request);
             self.mtp.cancel(request);
+        }
+        // Those held back while the key changes were never sent.
+        self.held.retain(|request| !request.reply.is_closed());
+    }
+
+    /// Starts making the next temporary key, on a connection of its own.
+    fn start_renewal(&mut self) {
+        self.renew_at = None;
+        let Some(keys) = self.temp_keys.clone() else {
+            return;
+        };
+        let connector = self.connector.clone();
+        let dc_id = self.dc_id;
+        let init_prefix = self.init_prefix.clone();
+        self.renewal = Some(AbortOnDrop(tokio::spawn(async move {
+            let mut conn = connector.connect(dc_id).await?;
+            let bound = keys.create(&mut conn, Some(&init_prefix)).await?;
+            Ok((conn, bound))
+        })));
+    }
+
+    /// Moves to the next temporary key once it is ready and the requests on
+    /// their way have their answers, or have waited long enough.
+    fn switch_if_ready(&mut self) {
+        if !self.waiters.is_empty() && Instant::now() < self.drain_until {
+            return;
+        }
+        if let Some((conn, bound)) = self.ready.take() {
+            self.conn = conn;
+            self.use_bound(bound);
+        }
+    }
+
+    /// Moves the session under a temporary key that is bound. Requests that
+    /// have no answer go again under it.
+    fn use_bound(&mut self, bound: Bound) {
+        self.mtp.switch_to(bound.mtp);
+        self.inited = bound.inited;
+        self.next_poll = Instant::now();
+        let key_id = bind::auth_key_id(self.mtp.session().auth_key());
+        self.temp_key_id.store(key_id, Ordering::Relaxed);
+        if let Some(keys) = &self.temp_keys {
+            self.renew_at = Some(renew_time(bound.expires, keys.lifetime));
+        }
+        for event in bound.events {
+            self.handle(event);
+        }
+        for request in std::mem::take(&mut self.held) {
+            self.enqueue(request);
+        }
+    }
+
+    /// Replaces a temporary key that the server no longer takes, at once.
+    /// Returns the last error when it gives up.
+    async fn renew_now(&mut self, mut error: Error) -> Result<(), Error> {
+        let Some(keys) = self.temp_keys.clone() else {
+            return Err(error);
+        };
+        self.renewal = None;
+        self.renew_at = None;
+        loop {
+            // A key that is ready is as new as one made now.
+            if let Some((conn, bound)) = self.ready.take() {
+                self.conn = conn;
+                self.use_bound(bound);
+                return Ok(());
+            }
+            self.failures += 1;
+            if self.failures > MAX_FAILURES {
+                return Err(error);
+            }
+            if self.failures > 1 {
+                sleep(Duration::from_millis(250 << (self.failures - 1))).await;
+            }
+            let attempt = async {
+                let mut conn = self.connector.connect(self.dc_id).await?;
+                let bound = keys.create(&mut conn, Some(&self.init_prefix)).await?;
+                Ok::<_, Error>((conn, bound))
+            };
+            match attempt.await {
+                Ok(ready) => self.ready = Some(ready),
+                Err(next) => error = next,
+            }
         }
     }
 
@@ -261,6 +580,11 @@ impl Sender {
                 match &result {
                     Ok(_) if had_init => self.inited = true,
                     Err(RequestError::Rpc(error)) if error.message == "CONNECTION_NOT_INITED" => self.inited = false,
+                    Err(RequestError::Rpc(error))
+                        if error.code == 401 && error.message == "AUTH_KEY_PERM_EMPTY" && self.temp_keys.is_some() =>
+                    {
+                        self.unbound = true;
+                    }
                     _ => {}
                 }
                 if let Some(waiter) = self.waiters.remove(&request) {
@@ -322,8 +646,54 @@ impl Sender {
         for (_, waiter) in self.waiters.drain() {
             let _ = waiter.send(Err(Error::Disconnected { cause: cause.clone() }));
         }
+        for request in self.held.drain(..) {
+            let _ = request.reply.send(Err(Error::Disconnected { cause: cause.clone() }));
+        }
         while let Ok(request) = self.requests.try_recv() {
             let _ = request.reply.send(Err(Error::Disconnected { cause: cause.clone() }));
         }
+    }
+}
+
+/// Waits for the next temporary key, or forever when none is being made.
+async fn wait_for(renewal: &mut Option<AbortOnDrop<Result<Renewed, Error>>>) -> Result<Renewed, Error> {
+    match renewal {
+        Some(task) => match (&mut task.0).await {
+            Ok(result) => result,
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => Err(Error::Unexpected("making the temporary key was stopped")),
+        },
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_renewed_a_quarter_of_their_life_early() {
+        let expires = Instant::now() + Duration::from_secs(100_000);
+        assert_eq!(
+            renew_time(expires, Duration::from_secs(400)),
+            expires - Duration::from_secs(100)
+        );
+        assert_eq!(
+            renew_time(expires, Duration::from_secs(4 * 3600)),
+            expires - Duration::from_secs(3600)
+        );
+        // A day's key is made again an hour before, as TDLib does.
+        assert_eq!(
+            renew_time(expires, Duration::from_secs(24 * 3600)),
+            expires - Duration::from_secs(3600)
+        );
+    }
+
+    #[test]
+    fn lifetimes_are_whole_seconds() {
+        assert_eq!(expires_in(Duration::from_secs(86_400)), 86_400);
+        assert_eq!(expires_in(Duration::from_millis(2_900)), 2);
+        assert_eq!(expires_in(Duration::from_millis(10)), 1);
+        assert_eq!(expires_in(Duration::from_secs(u64::MAX)), i32::MAX);
     }
 }

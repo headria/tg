@@ -1,6 +1,7 @@
 //! A data centre that the tests play, on loopback.
 #![allow(dead_code)]
 
+pub mod key_exchange;
 pub mod password;
 #[allow(unused_imports)]
 pub use password::PasswordServer;
@@ -26,6 +27,7 @@ pub const RPC_RESULT: u32 = 0xf35c6d01;
 pub const INVOKE_WITH_LAYER: u32 = 0xda9b0d0d;
 pub const INIT_CONNECTION: u32 = 0xc1cd5ea9;
 pub const PING_DELAY_DISCONNECT: u32 = 0xf3427b8c;
+pub const BIND_TEMP_AUTH_KEY: u32 = 0xcdd42a05;
 const GZIP_PACKED: u32 = 0x3072cfa1;
 /// The salt that the fake insists on. A client that connects with a saved
 /// key doesn't know it, so every connection starts with a refusal.
@@ -52,6 +54,8 @@ pub struct Init {
 pub struct Call {
     /// Which of the fake's connections it came on, from zero.
     pub connection: usize,
+    /// The key that it came under.
+    pub key_id: i64,
     pub msg_id: i64,
     pub init: Option<Init>,
     /// The request itself, out of its wrappers.
@@ -76,6 +80,30 @@ pub enum Action {
 
 pub type Handler = Box<dyn FnMut(&Call) -> Vec<Action> + Send>;
 
+/// A key that the fake knows.
+#[derive(Debug, Clone)]
+pub struct FakeKey {
+    pub key: AuthKey,
+    /// For a temporary key: when the fake forgets it, and the permanent key
+    /// that it is bound to, once it is.
+    pub temp: Option<(Instant, Option<i64>)>,
+}
+
+/// An `auth.bindTempAuthKey` that the fake took, after it checked the inner
+/// message with the permanent key.
+#[derive(Debug, Clone)]
+pub struct Bind {
+    pub connection: usize,
+    pub temp_key_id: i64,
+    pub perm_key_id: i64,
+    pub temp_session_id: i64,
+    pub expires_at: i32,
+}
+
+pub fn key_id_of(key: &AuthKey) -> i64 {
+    i64::from_le_bytes(key.key_id())
+}
+
 pub struct State {
     pub connections: usize,
     pub calls: Vec<Call>,
@@ -91,6 +119,20 @@ pub struct State {
     pub framings: Vec<(Framing, Option<i16>)>,
     /// How many requests came gzip-packed.
     pub packed: usize,
+    /// The keys that the fake knows, by id: the fixed one, and those that
+    /// clients made with it.
+    pub keys: HashMap<i64, FakeKey>,
+    /// The keys that clients made, in order.
+    pub exchanges: Vec<key_exchange::NewKey>,
+    pub binds: Vec<Bind>,
+    /// Why binds were refused.
+    pub bind_errors: Vec<String>,
+    /// How many packets came under a key that the fake doesn't know.
+    pub unknown_keys: usize,
+    /// How many requests were refused for not saying which application this is.
+    pub not_inited: usize,
+    /// A message to send with each bind's answer, before it.
+    pub push_on_bind: Option<Vec<u8>>,
     pub handler: Handler,
 }
 
@@ -113,8 +155,21 @@ impl FakeDc {
             proxy_secret: None,
             framings: Vec::new(),
             packed: 0,
+            keys: HashMap::new(),
+            exchanges: Vec::new(),
+            binds: Vec::new(),
+            bind_errors: Vec::new(),
+            unknown_keys: 0,
+            not_inited: 0,
+            push_on_bind: None,
             handler: Box::new(handler),
         }));
+        let fixed = AuthKey::from_bytes(key(dc_id));
+        state
+            .lock()
+            .unwrap()
+            .keys
+            .insert(key_id_of(&fixed), FakeKey { key: fixed, temp: None });
         let shared = state.clone();
         // From the real clock: the client drops messages that look stale.
         let now = std::time::SystemTime::now()
@@ -137,6 +192,9 @@ impl FakeDc {
                     encrypt: None,
                     index,
                     key: AuthKey::from_bytes(key(dc_id)),
+                    key_id: 0,
+                    session_id: 0,
+                    exchange: key_exchange::Exchange::default(),
                     state: shared.clone(),
                     msg_ids: msg_ids.clone(),
                     inited: false,
@@ -159,6 +217,22 @@ impl FakeDc {
     pub fn calls(&self) -> Vec<Call> {
         self.state.lock().unwrap().calls.clone()
     }
+
+    pub fn binds(&self) -> Vec<Bind> {
+        self.state.lock().unwrap().binds.clone()
+    }
+
+    /// Whether `key_id` names a temporary key that is bound.
+    pub fn is_bound(&self, key_id: i64) -> bool {
+        let state = self.state.lock().unwrap();
+        matches!(
+            state.keys.get(&key_id),
+            Some(FakeKey {
+                temp: Some((_, Some(_))),
+                ..
+            })
+        )
+    }
 }
 
 /// How a connection frames its packets.
@@ -176,7 +250,13 @@ pub struct Connection {
     decrypt: Option<tg_crypto::aes::Ctr>,
     encrypt: Option<tg_crypto::aes::Ctr>,
     index: usize,
+    /// The key of the last packet, which the answers go under.
     key: AuthKey,
+    key_id: i64,
+    /// The session of the last packet.
+    session_id: i64,
+    /// Where the key exchange on this connection stands.
+    exchange: key_exchange::Exchange,
     state: Arc<Mutex<State>>,
     /// Shared by the fake's connections, since a client drops a message
     /// whose id it has seen.
@@ -235,10 +315,59 @@ impl Connection {
                 continue;
             }
 
+            let key_id = i64::from_le_bytes(packet[..8].try_into().unwrap());
+            if key_id == 0 {
+                // A step of the key exchange.
+                // auth_key_id (8), msg_id (8), length (4), body.
+                let len = u32::from_le_bytes(packet[16..20].try_into().unwrap()) as usize;
+                let request = packet[20..20 + len].to_vec();
+                let (answer, made) = self.exchange.answer(&request);
+                if let Some(made) = made {
+                    let mut state = self.state.lock().unwrap();
+                    let temp = made
+                        .expires_in
+                        .map(|seconds| (Instant::now() + Duration::from_secs(seconds as u64), None));
+                    state.keys.insert(
+                        key_id_of(&made.key),
+                        FakeKey {
+                            key: made.key.clone(),
+                            temp,
+                        },
+                    );
+                    state.exchanges.push(made);
+                }
+                let msg_id = self.msg_ids.fetch_add(4, Ordering::Relaxed);
+                self.write_frame(&tg_mtproto::plain::pack(msg_id, &answer)).await?;
+                continue;
+            }
+            let known = {
+                let mut state = self.state.lock().unwrap();
+                let known = state.keys.get(&key_id).cloned();
+                match known {
+                    Some(FakeKey {
+                        temp: Some((expires, _)),
+                        ..
+                    }) if expires <= Instant::now() => {
+                        state.keys.remove(&key_id);
+                        None
+                    }
+                    other => other,
+                }
+            };
+            let Some(known) = known else {
+                // The transport's "no such key".
+                self.state.lock().unwrap().unknown_keys += 1;
+                self.write_frame(&(-404i32).to_le_bytes()).await?;
+                continue;
+            };
+            self.key = known.key;
+            self.key_id = key_id;
+
             let plaintext = decrypt_from(&packet, &self.key, Side::Client).expect("the client uses the session's key");
             let mut cursor = Cursor::new(&plaintext);
             let salt = i64::deserialize(&mut cursor).unwrap();
             let session_id = i64::deserialize(&mut cursor).unwrap();
+            self.session_id = session_id;
             let msg_id = i64::deserialize(&mut cursor).unwrap();
             let seq_no = i32::deserialize(&mut cursor).unwrap();
             let len = u32::deserialize(&mut cursor).unwrap() as usize;
@@ -295,6 +424,32 @@ impl Connection {
             return Some(vec![boxed(&mt::Pong { msg_id, ping_id })]);
         }
 
+        if id == BIND_TEMP_AUTH_KEY {
+            let answer = match self.bind(&mut state, msg_id, body) {
+                Ok(()) => rpc_result(msg_id, &true.to_bytes()),
+                Err(why) => {
+                    state.bind_errors.push(why);
+                    rpc_error(msg_id, 400, "ENCRYPTED_MESSAGE_INVALID")
+                }
+            };
+            return Some(
+                [state.push_on_bind.clone(), Some(answer)]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            );
+        }
+        let unbound = matches!(
+            state.keys.get(&self.key_id),
+            Some(FakeKey {
+                temp: Some((_, None)),
+                ..
+            })
+        );
+        if unbound {
+            return Some(vec![rpc_error(msg_id, 401, "AUTH_KEY_PERM_EMPTY")]);
+        }
+
         let (init, query) = unwrap_init(body);
         self.inited |= init.is_some();
         // MTProto's own requests need no `initConnection`.
@@ -306,15 +461,30 @@ impl Connection {
         ]
         .contains(&id);
         if !self.inited && !service {
+            state.not_inited += 1;
             return Some(vec![rpc_error(msg_id, 400, "CONNECTION_NOT_INITED")]);
         }
         let call = Call {
             connection: self.index,
+            key_id: self.key_id,
             msg_id,
             init,
             query,
         };
         state.calls.push(call.clone());
+        if call.is::<tg_tl::functions::auth::DropTempAuthKeys>() {
+            let request = Vec::<i64>::deserialize(&mut Cursor::new(&call.query[4..])).unwrap();
+            let perm = match state.keys.get(&self.key_id) {
+                Some(FakeKey {
+                    temp: Some((_, perm)), ..
+                }) => *perm,
+                _ => Some(self.key_id),
+            };
+            state
+                .keys
+                .retain(|id, key| !matches!(key.temp, Some((_, bound)) if bound == perm && !request.contains(id)));
+            return Some(vec![rpc_result(msg_id, &true.to_bytes())]);
+        }
         let mut replies = Vec::new();
         for action in (state.handler)(&call) {
             match action {
@@ -325,6 +495,60 @@ impl Connection {
             }
         }
         Some(replies)
+    }
+
+    /// Checks `auth.bindTempAuthKey` as the server does, and binds the key.
+    fn bind(&self, state: &mut State, msg_id: i64, body: &[u8]) -> Result<(), String> {
+        let mut cursor = Cursor::new(&body[4..]);
+        let perm_auth_key_id = i64::deserialize(&mut cursor).unwrap();
+        let nonce = i64::deserialize(&mut cursor).unwrap();
+        let expires_at = i32::deserialize(&mut cursor).unwrap();
+        let encrypted = cursor.read_bytes().unwrap();
+
+        let Some(FakeKey { temp: Some(_), .. }) = state.keys.get(&self.key_id) else {
+            return Err("bound under a key that is not temporary".into());
+        };
+        let perm = match state.keys.get(&perm_auth_key_id) {
+            Some(FakeKey { key, temp: None }) => key.clone(),
+            _ => return Err("no such permanent key".into()),
+        };
+        let plaintext = key_exchange::open_v1(encrypted, &perm).ok_or("the permanent key can't open it")?;
+        let mut inner = Cursor::new(&plaintext[16..]);
+        let inner_msg_id = i64::deserialize(&mut inner).unwrap();
+        let seq_no = i32::deserialize(&mut inner).unwrap();
+        let _len = i32::deserialize(&mut inner).unwrap();
+        let enums_inner = tg_tl::mtproto::enums::BindAuthKeyInner::deserialize(&mut inner)
+            .map_err(|e| format!("not a bind_auth_key_inner: {e}"))?;
+        let tg_tl::mtproto::enums::BindAuthKeyInner::BindAuthKeyInner(fields) = enums_inner;
+        let checks = [
+            (inner_msg_id == msg_id, "the inner message has another id"),
+            (seq_no == 0, "the inner message's sequence number is not 0"),
+            (fields.nonce == nonce, "the nonces differ"),
+            (fields.temp_auth_key_id == self.key_id, "it names another temporary key"),
+            (
+                fields.perm_auth_key_id == perm_auth_key_id,
+                "it names another permanent key",
+            ),
+            (fields.temp_session_id == self.session_id, "it names another session"),
+            (fields.expires_at == expires_at, "the expiry times differ"),
+        ];
+        if let Some((_, why)) = checks.iter().find(|(ok, _)| !ok) {
+            return Err((*why).into());
+        }
+        if let Some(FakeKey {
+            temp: Some((_, bound)), ..
+        }) = state.keys.get_mut(&self.key_id)
+        {
+            *bound = Some(perm_auth_key_id);
+        }
+        state.binds.push(Bind {
+            connection: self.index,
+            temp_key_id: self.key_id,
+            perm_key_id: perm_auth_key_id,
+            temp_session_id: self.session_id,
+            expires_at,
+        });
+        Ok(())
     }
 
     async fn send(&mut self, session_id: i64, body: &[u8]) -> std::io::Result<()> {

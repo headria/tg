@@ -17,6 +17,7 @@ use tg_mtproto::fake_tls::{self, Records};
 use tg_mtproto::transport::{
     Abridged, Full, Intermediate, Obfuscated, ObfuscatedFraming, PaddedIntermediate, Transport,
 };
+use tg_mtproto::{authentication, plain, MsgIdGenerator};
 
 use crate::proxy::Proxy;
 
@@ -191,6 +192,59 @@ impl Connector {
     }
 }
 
+/// Runs the key exchange on a connection. `dc` is the number that the
+/// exchange names, `keys` replace Telegram's public keys, and `expires_in`
+/// makes a temporary key that lives that many seconds.
+pub(crate) async fn create_auth_key(
+    conn: &mut Connection,
+    dc: i32,
+    keys: Option<Vec<tg_crypto::rsa::PublicKey>>,
+    step_timeout: Duration,
+    expires_in: Option<i32>,
+) -> Result<authentication::Finished, Error> {
+    async fn exchange(
+        conn: &mut Connection,
+        msg_ids: &mut MsgIdGenerator,
+        request: &[u8],
+        step_timeout: Duration,
+    ) -> Result<Vec<u8>, Error> {
+        conn.send(&plain::pack(msg_ids.generate(), request)).await?;
+        let response = timeout(step_timeout, conn.recv()).await.map_err(|_| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the key exchange timed out",
+            ))
+        })??;
+        Ok(plain::unpack(&response)?.to_vec())
+    }
+    /// The steps factorize a number and raise large numbers to large powers,
+    /// which takes long enough to keep off the tasks that serve connections.
+    async fn compute<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T, authentication::Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(result) => Ok(result?),
+            Err(panic) => std::panic::resume_unwind(panic.into_panic()),
+        }
+    }
+
+    let mut msg_ids = MsgIdGenerator::new(0);
+    let (request, state) = authentication::step1();
+    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
+    let (request, state) = compute(move || {
+        let keys = keys.as_deref().unwrap_or(tg_crypto::rsa::telegram_keys());
+        match expires_in {
+            Some(expires_in) => authentication::step2_temp_using(state, &response, dc, keys, expires_in),
+            None => authentication::step2_using(state, &response, dc, keys),
+        }
+    })
+    .await?;
+    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
+    let (request, state) = compute(move || authentication::step3(state, &response)).await?;
+    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
+    Ok(authentication::finish(state, &response)?)
+}
+
 fn tls_error(error: fake_tls::Error) -> Error {
     Error::Proxy(error.to_string())
 }
@@ -215,7 +269,7 @@ async fn tls_handshake(stream: &mut TcpStream, key: &[u8; 16], domain: &str) -> 
     }
 }
 
-fn timed_out(what: &str) -> Error {
+pub(crate) fn timed_out(what: &str) -> Error {
     Error::Io(std::io::Error::new(
         std::io::ErrorKind::TimedOut,
         format!("{what} timed out"),

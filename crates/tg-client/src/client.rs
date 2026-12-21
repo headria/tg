@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, Mutex};
-use tokio::time::{sleep, sleep_until, timeout};
+use tokio::time::{sleep, sleep_until};
 
 use tg_crypto::AuthKey;
 use tg_mtproto::mtp::Mtp;
-use tg_mtproto::{authentication, plain, MsgIdGenerator};
 use tg_tl::{enums, functions, CollectPeers, Deserializable, Identifiable, RemoteCall, Serializable};
 
 pub use crate::connection::TransportKind;
@@ -110,6 +109,7 @@ pub use service::ServerSalt;
 mod sms_jobs;
 pub use sms_jobs::{SmsJob, SmsJobsEligibility, SmsJobsStatus};
 mod reaction_lists;
+mod temp_keys;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,
     ReactionTag,
@@ -180,9 +180,9 @@ pub use stories::{
 pub use story_tools::StoryViews;
 pub use topics::{Topic, TopicEdit, TopicIter};
 
-use crate::connection::{Connection, Connector};
+use crate::connection::{create_auth_key, Connector};
 use crate::peers::{CachedPeer, PeerCache, PeerId};
-use crate::sender::{self, RawUpdate, SenderHandle};
+use crate::sender::{self, Keying, RawUpdate, SenderHandle, TempKeys};
 use crate::storage::Storage;
 use crate::updates::{Action, MessageBox, Update, UpdateState};
 use crate::{dc, Error, SessionData};
@@ -239,6 +239,16 @@ pub struct Config {
     /// Whether big, popular files may come from Telegram's CDN data centres
     /// when the server offers. Not over HTTPS, which the CDNs don't serve.
     pub cdn_downloads: bool,
+    /// Perfect forward secrecy: when set, each connection's traffic goes
+    /// under a temporary key that the server forgets after this long,
+    /// bound to the permanent key, and the next one replaces it before
+    /// then. The permanent key then only binds them, so a copy of it that
+    /// leaks later can't read what they carried. A day is usual. Temporary
+    /// keys are not saved with the session. Not for CDN connections.
+    pub pfs: Option<Duration>,
+    /// The data centres' public RSA keys, for servers that are not
+    /// Telegram's. `None` uses Telegram's own.
+    pub server_keys: Option<Vec<tg_crypto::rsa::PublicKey>>,
 }
 
 impl Config {
@@ -264,6 +274,8 @@ impl Config {
             catch_up: false,
             save_interval: Duration::from_secs(10),
             cdn_downloads: true,
+            pfs: None,
+            server_keys: None,
         }
     }
 
@@ -330,6 +342,7 @@ impl fmt::Debug for Config {
             .field("ping_interval", &self.ping_interval)
             .field("dc_addresses", &self.dc_addresses)
             .field("catch_up", &self.catch_up)
+            .field("pfs", &self.pfs)
             .finish_non_exhaustive()
     }
 }
@@ -563,9 +576,11 @@ impl Client {
                         sleep(wait).await;
                     } else if let Some(to) = rpc.migrate_to() {
                         self.migrate(dc_id, to).await?;
-                    } else if !rpc.is("CONNECTION_NOT_INITED") {
+                    } else if !rpc.is("CONNECTION_NOT_INITED") && !rpc.is("AUTH_KEY_PERM_EMPTY") {
                         return Err(error);
                     }
+                    // Otherwise the connection says which application this
+                    // is, or binds a new temporary key, and the request goes again.
                 }
                 _ => return Err(error),
             }
@@ -885,7 +900,7 @@ impl Client {
                 .filter(|wait| *wait <= self.inner.config.flood_sleep_threshold)
             {
                 sleep(wait).await;
-            } else if !rpc.is("CONNECTION_NOT_INITED") {
+            } else if !rpc.is("CONNECTION_NOT_INITED") && !rpc.is("AUTH_KEY_PERM_EMPTY") {
                 return Err(error);
             }
         }
@@ -1066,73 +1081,42 @@ impl Client {
     ) -> Result<SenderHandle, Error> {
         let inner = &self.inner;
         let mut conn = inner.connector.connect_at(dc_id, address).await?;
+        let dc = dc::key_exchange_dc(dc_id, inner.config.test_mode);
+        let step_timeout = inner.config.connect_timeout;
+        let server_keys = keys.map(<[_]>::to_vec).or_else(|| inner.config.server_keys.clone());
         let mtp = match state.session.auth_keys.get(&dc_id) {
             // The salt and the clock's offset are not kept. The server
             // corrects both on the first message, which is then sent again.
             Some(key) => Mtp::new(AuthKey::from_bytes(*key), 0, 0),
             None => {
-                let dc = dc::key_exchange_dc(dc_id, inner.config.test_mode);
-                let keys = keys.map(<[_]>::to_vec);
-                let finished = create_auth_key(&mut conn, dc, keys, inner.config.connect_timeout).await?;
+                let finished = create_auth_key(&mut conn, dc, server_keys.clone(), step_timeout, None).await?;
                 state.session.auth_keys.insert(dc_id, finished.auth_key.to_bytes());
                 Mtp::new(finished.auth_key, finished.first_salt, finished.time_offset)
             }
+        };
+        // A CDN binds no keys: it never knows the account.
+        let keying = match inner.config.pfs.filter(|_| keys.is_none()) {
+            Some(lifetime) => {
+                let temp_keys = TempKeys {
+                    perm_key: mtp.session().auth_key().clone(),
+                    lifetime,
+                    dc,
+                    server_keys,
+                    step_timeout,
+                };
+                let bound = temp_keys.create(&mut conn, None).await?;
+                Keying::Temporary(Box::new((temp_keys, bound)))
+            }
+            None => Keying::Permanent(Box::new(mtp)),
         };
         Ok(sender::spawn(
             dc_id,
             inner.connector.clone(),
             conn,
-            mtp,
+            keying,
             inner.config.ping_interval,
             inner.init_prefix.clone(),
             inner.updates_tx.clone(),
         ))
     }
-}
-
-/// Runs the key exchange on a new connection.
-async fn create_auth_key(
-    conn: &mut Connection,
-    dc: i32,
-    keys: Option<Vec<tg_crypto::rsa::PublicKey>>,
-    step_timeout: Duration,
-) -> Result<authentication::Finished, Error> {
-    async fn exchange(
-        conn: &mut Connection,
-        msg_ids: &mut MsgIdGenerator,
-        request: &[u8],
-        step_timeout: Duration,
-    ) -> Result<Vec<u8>, Error> {
-        conn.send(&plain::pack(msg_ids.generate(), request)).await?;
-        let response = timeout(step_timeout, conn.recv()).await.map_err(|_| {
-            Error::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "the key exchange timed out",
-            ))
-        })??;
-        Ok(plain::unpack(&response)?.to_vec())
-    }
-    /// The steps factorize a number and raise large numbers to large powers,
-    /// which takes long enough to keep off the tasks that serve connections.
-    async fn compute<T: Send + 'static>(
-        work: impl FnOnce() -> Result<T, authentication::Error> + Send + 'static,
-    ) -> Result<T, Error> {
-        match tokio::task::spawn_blocking(work).await {
-            Ok(result) => Ok(result?),
-            Err(panic) => std::panic::resume_unwind(panic.into_panic()),
-        }
-    }
-
-    let mut msg_ids = MsgIdGenerator::new(0);
-    let (request, state) = authentication::step1();
-    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
-    let (request, state) = compute(move || match keys {
-        Some(keys) => authentication::step2_using(state, &response, dc, &keys),
-        None => authentication::step2(state, &response, dc),
-    })
-    .await?;
-    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
-    let (request, state) = compute(move || authentication::step3(state, &response)).await?;
-    let response = exchange(conn, &mut msg_ids, &request, step_timeout).await?;
-    Ok(authentication::finish(state, &response)?)
 }
