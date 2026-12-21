@@ -22,12 +22,15 @@ use std::io::{Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tg_crypto::AuthKey;
-use tg_tl::mtproto::types;
+use tg_tl::mtproto::{functions, types};
 use tg_tl::{Cursor, Deserializable, Identifiable, RemoteCall, Serializable};
 
 use crate::session::{self, Session};
 
 const MSG_CONTAINER: u32 = 0x73f1f8dc;
+const DESTROY_AUTH_KEY_OK: u32 = 0xf660e1d4;
+const DESTROY_AUTH_KEY_NONE: u32 = 0x0a9f2259;
+const DESTROY_AUTH_KEY_FAIL: u32 = 0xea109b13;
 const RPC_RESULT: u32 = 0xf35c6d01;
 const GZIP_PACKED: u32 = 0x3072cfa1;
 
@@ -182,6 +185,9 @@ pub struct Mtp {
     seen_set: HashSet<i64>,
     /// The local time of the packet being processed, in seconds since 1970.
     now: i64,
+    /// The `rpc_drop_answer`s that were sent for cancelled requests, whose
+    /// own answers nobody waits for.
+    dropping: HashSet<RequestId>,
 }
 
 impl Mtp {
@@ -203,6 +209,7 @@ impl Mtp {
             seen: VecDeque::new(),
             seen_set: HashSet::new(),
             now: 0,
+            dropping: HashSet::new(),
         }
     }
 
@@ -243,6 +250,28 @@ impl Mtp {
     /// Queues a request. Its result deserializes as `R::Return`.
     pub fn enqueue_request<R: RemoteCall>(&mut self, request: &R) -> RequestId {
         self.enqueue(request.to_bytes())
+    }
+
+    /// Gives up on a request. One that wasn't sent yet never will be; for
+    /// one that was, the server is told to drop its answer, which then
+    /// brings no event. Returns whether the request was still waiting.
+    pub fn cancel(&mut self, request: RequestId) -> bool {
+        if let Some(index) = self.queue.iter().position(|pending| pending.request == request) {
+            self.queue.remove(index);
+            return true;
+        }
+        let Some(msg_id) = self
+            .sent
+            .iter()
+            .find(|(_, pending)| pending.request == request)
+            .map(|(msg_id, _)| *msg_id)
+        else {
+            return false;
+        };
+        self.sent.remove(&msg_id);
+        let drop = self.enqueue_request(&functions::RpcDropAnswer { req_msg_id: msg_id });
+        self.dropping.insert(drop);
+        true
     }
 
     /// Encrypts a message that expects no answer and needs no
@@ -452,6 +481,15 @@ impl Mtp {
                 let req_msg_id = i64::deserialize(&mut cursor)?;
                 self.respond(req_msg_id, Ok(body.to_vec()), events);
             }
+            // These carry no message id, so they go to the request that
+            // they answer by what it asked.
+            types::DestroySessionOk::CONSTRUCTOR_ID | types::DestroySessionNone::CONSTRUCTOR_ID => {
+                let session_id = i64::deserialize(&mut cursor)?;
+                self.respond_to(&functions::DestroySession { session_id }.to_bytes(), body, events);
+            }
+            DESTROY_AUTH_KEY_OK | DESTROY_AUTH_KEY_NONE | DESTROY_AUTH_KEY_FAIL => {
+                self.respond_to(&functions::DestroyAuthKey {}.to_bytes(), body, events);
+            }
             types::BadServerSalt::CONSTRUCTOR_ID => {
                 let bad = types::BadServerSalt::deserialize(&mut cursor)?;
                 self.session.set_salt(bad.new_server_salt);
@@ -586,10 +624,26 @@ impl Mtp {
         Ok(())
     }
 
+    /// Answers the oldest sent request whose body is `asked`.
+    fn respond_to(&mut self, asked: &[u8], body: &[u8], events: &mut Vec<Event>) {
+        let msg_id = self
+            .sent
+            .iter()
+            .filter(|(_, pending)| pending.body == asked)
+            .map(|(msg_id, _)| *msg_id)
+            .min();
+        if let Some(msg_id) = msg_id {
+            self.respond(msg_id, Ok(body.to_vec()), events);
+        }
+    }
+
     /// Answers the request that was sent as `msg_id`, if there is one. An
     /// answer can come twice, when its acknowledgement was lost.
     fn respond(&mut self, msg_id: i64, result: Result<Vec<u8>, RequestError>, events: &mut Vec<Event>) {
         if let Some(pending) = self.sent.remove(&msg_id) {
+            if self.dropping.remove(&pending.request) {
+                return;
+            }
             events.push(Event::Response {
                 request: pending.request,
                 result,

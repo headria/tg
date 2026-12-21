@@ -105,6 +105,8 @@ mod calls;
 pub use calls::{CallKey, CallProtocol, CallRef, HangUp, IncomingCall, OutgoingCall};
 mod group_call_more;
 pub use group_call_more::{CallDonor, JoinCall, NewConference, StreamChannel};
+mod service;
+pub use service::ServerSalt;
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

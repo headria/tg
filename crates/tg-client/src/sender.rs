@@ -165,6 +165,7 @@ impl Sender {
     /// Sends what is due and handles one event. Returns `false` once nobody
     /// can make requests any more.
     async fn step(&mut self, pings: &mut tokio::time::Interval) -> Result<bool, Error> {
+        self.cancel_abandoned();
         while let Some(packet) = self.mtp.poll_outgoing() {
             self.conn.send(&packet).await?;
         }
@@ -212,6 +213,23 @@ impl Sender {
             _ = sleep_until(self.next_poll), if poll_is_due => {}
         }
         Ok(true)
+    }
+
+    /// Gives up on the requests whose callers stopped waiting, so that one
+    /// that wasn't sent yet never is, and the server drops the answer of
+    /// one that was.
+    fn cancel_abandoned(&mut self) {
+        let abandoned: Vec<RequestId> = self
+            .waiters
+            .iter()
+            .filter(|(_, waiter)| waiter.is_closed())
+            .map(|(request, _)| *request)
+            .collect();
+        for request in abandoned {
+            self.waiters.remove(&request);
+            self.with_init.remove(&request);
+            self.mtp.cancel(request);
+        }
     }
 
     fn enqueue(&mut self, request: Request) {

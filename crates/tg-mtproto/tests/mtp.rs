@@ -755,3 +755,130 @@ fn a_fast_clock_hears_that_it_is_wrong() {
     assert_ne!(again[0].msg_id, sent[0].msg_id);
     let _ = request;
 }
+
+#[test]
+fn destroy_answers_find_their_requests() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+    let first = mtp.enqueue_request(&functions::DestroySession { session_id: 7 });
+    let second = mtp.enqueue_request(&functions::DestroySession { session_id: 8 });
+    let key = mtp.enqueue_request(&functions::DestroyAuthKey {});
+    assert_eq!(open(&mtp.poll_outgoing().unwrap()).len(), 3);
+    // The same question twice: the older one hears first.
+    let twice = mtp.enqueue_request(&functions::DestroySession { session_id: 6 });
+    mtp.poll_outgoing().unwrap();
+    let again = mtp.enqueue_request(&functions::DestroySession { session_id: 6 });
+    mtp.poll_outgoing().unwrap();
+    let six = boxed(&types::DestroySessionOk { session_id: 6 });
+    let (_, packet) = server.packet(&six);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: twice,
+            result: Ok(six.clone())
+        }]
+    );
+    let (_, packet) = server.packet(&six);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: again,
+            result: Ok(six)
+        }]
+    );
+
+    // Out of order, and with one for a session that nobody asked about.
+    let stray = boxed(&types::DestroySessionOk { session_id: 9 });
+    let none = boxed(&types::DestroySessionNone { session_id: 8 });
+    let ok = boxed(&types::DestroySessionOk { session_id: 7 });
+    let (_, packet) = server.container(&[(1, stray), (1, none.clone()), (1, ok.clone())]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [
+            Event::Response {
+                request: second,
+                result: Ok(none)
+            },
+            Event::Response {
+                request: first,
+                result: Ok(ok)
+            },
+        ]
+    );
+    assert_eq!(mtp.pending_requests(), 1);
+
+    for answer in [0xf660e1d4u32, 0x0a9f2259, 0xea109b13] {
+        let mut mtp_again = self::mtp();
+        let again = mtp_again.enqueue_request(&functions::DestroyAuthKey {});
+        mtp_again.poll_outgoing().unwrap();
+        let (_, packet) = server.packet(&answer.to_le_bytes());
+        assert_eq!(
+            mtp_again.process(&packet).unwrap(),
+            [Event::Response {
+                request: again,
+                result: Ok(answer.to_le_bytes().to_vec())
+            }]
+        );
+    }
+    let (_, packet) = server.packet(&0xf660e1d4u32.to_le_bytes());
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: key,
+            result: Ok(0xf660e1d4u32.to_le_bytes().to_vec())
+        }]
+    );
+    // A second answer finds nothing to answer.
+    let (_, packet) = server.packet(&0xf660e1d4u32.to_le_bytes());
+    assert_eq!(mtp.process(&packet).unwrap(), []);
+}
+
+#[test]
+fn cancelled_requests_are_dropped() {
+    let mut mtp = mtp();
+    let mut server = Server::new();
+
+    // One that wasn't sent yet just goes.
+    let unsent = mtp.enqueue_request(&functions::Ping { ping_id: 1 });
+    assert!(mtp.cancel(unsent));
+    assert!(!mtp.cancel(unsent));
+    assert_eq!(mtp.pending_requests(), 0);
+    assert!(mtp.poll_outgoing().is_none());
+
+    // One that was sent has its answer dropped, by a message of its own.
+    let sent_request = mtp.enqueue_request(&functions::Ping { ping_id: 2 });
+    let kept = mtp.enqueue_request(&functions::Ping { ping_id: 3 });
+    let sent = open(&mtp.poll_outgoing().unwrap());
+    assert!(mtp.cancel(sent_request));
+    let drop = open(&mtp.poll_outgoing().unwrap());
+    assert_eq!(drop.len(), 1);
+    assert_eq!(
+        drop[0].body,
+        functions::RpcDropAnswer {
+            req_msg_id: sent[0].msg_id
+        }
+        .to_bytes()
+    );
+    assert_eq!(drop[0].seq_no % 2, 1, "it wants an answer");
+
+    // Neither the late answer nor the drop's own answer brings an event.
+    let late = boxed(&types::Pong {
+        msg_id: sent[0].msg_id,
+        ping_id: 2,
+    });
+    let dropped = rpc_result(drop[0].msg_id, &0x5e2ad36eu32.to_le_bytes());
+    let pong = boxed(&types::Pong {
+        msg_id: sent[1].msg_id,
+        ping_id: 3,
+    });
+    let (_, packet) = server.container(&[(1, late), (1, dropped), (1, pong.clone())]);
+    assert_eq!(
+        mtp.process(&packet).unwrap(),
+        [Event::Response {
+            request: kept,
+            result: Ok(pong)
+        }]
+    );
+    assert_eq!(mtp.pending_requests(), 0);
+    assert!(!mtp.cancel(kept));
+}

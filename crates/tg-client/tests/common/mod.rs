@@ -17,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tg_client::{Config, SessionData, TransportKind};
 use tg_crypto::message::{decrypt_from, encrypt_with, Side};
 use tg_crypto::AuthKey;
+use tg_tl::mtproto::functions as mt_fn;
 use tg_tl::mtproto::types as mt;
 use tg_tl::{enums, types, Cursor, Deserializable, Identifiable, Serializable};
 
@@ -296,7 +297,15 @@ impl Connection {
 
         let (init, query) = unwrap_init(body);
         self.inited |= init.is_some();
-        if !self.inited {
+        // MTProto's own requests need no `initConnection`.
+        let service = [
+            mt_fn::Ping::CONSTRUCTOR_ID,
+            mt_fn::GetFutureSalts::CONSTRUCTOR_ID,
+            mt_fn::DestroySession::CONSTRUCTOR_ID,
+            mt_fn::RpcDropAnswer::CONSTRUCTOR_ID,
+        ]
+        .contains(&id);
+        if !self.inited && !service {
             return Some(vec![rpc_error(msg_id, 400, "CONNECTION_NOT_INITED")]);
         }
         let call = Call {
