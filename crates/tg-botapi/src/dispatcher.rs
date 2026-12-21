@@ -82,6 +82,7 @@ pub struct Dispatcher {
     group: i32,
     workers: usize,
     by_chat: bool,
+    drop_pending: bool,
     kinds: BTreeSet<&'static str>,
     on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
     start_hooks: Vec<Hook>,
@@ -119,6 +120,7 @@ impl Dispatcher {
             group: 0,
             workers: 8,
             by_chat: false,
+            drop_pending: false,
             kinds: BTreeSet::new(),
             on_error: Arc::new(|error| eprintln!("tg-botapi: a handler failed: {error}")),
             start_hooks: Vec::new(),
@@ -150,6 +152,14 @@ impl Dispatcher {
     /// count the updates taken in, waiting in their chat's turn or handled.
     pub fn in_order_by_chat(mut self) -> Self {
         self.by_chat = true;
+        self
+    }
+
+    /// Drops the updates that came while the bot wasn't running, before
+    /// the [start hooks](Self::on_start) run. See
+    /// [`Poller::drop_pending`](crate::Poller::drop_pending).
+    pub fn drop_pending_updates(mut self) -> Self {
+        self.drop_pending = true;
         self
     }
 
@@ -290,8 +300,11 @@ impl Dispatcher {
             bot: bot.clone(),
             me: Arc::new(me),
         };
-        run_hooks(&self.start_hooks, &self.on_error, &ctx).await;
         let mut poller = bot.poller().allowed_updates(self.allowed_updates());
+        if self.drop_pending {
+            poller.drop_pending().await?;
+        }
+        run_hooks(&self.start_hooks, &self.on_error, &ctx).await;
         let groups = Arc::new(self.groups);
         let workers = Arc::new(tokio::sync::Semaphore::new(self.workers));
         let lanes: Lanes = Arc::default();

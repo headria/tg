@@ -64,6 +64,23 @@ impl Poller {
         self.offset
     }
 
+    /// Drops the updates that are waiting, and those fetched and not yet
+    /// handed out, so that polling starts with the next one to come. It
+    /// leaves a webhook alone, unlike `deleteWebhook`'s
+    /// `drop_pending_updates`.
+    pub async fn drop_pending(&mut self) -> Result<(), Error> {
+        self.buffer.clear();
+        // The last update, which forgets all before it.
+        let mut request = self.bot.get_updates().offset(-1).limit(1).timeout(0);
+        if let Some(kinds) = &self.allowed_updates {
+            request = request.allowed_updates(kinds.clone());
+        }
+        if let Some(last) = request.await?.last() {
+            self.offset = Some(last.update_id + 1);
+        }
+        Ok(())
+    }
+
     /// Takes the updates that were fetched but not yet handed out. They
     /// count as handled once the next request is made, by
     /// [`next`](Self::next) or [`confirm`](Self::confirm).

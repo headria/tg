@@ -466,3 +466,82 @@ async fn each_chat_in_order_and_chats_at_once() {
         .unwrap();
     assert_eq!(*log.lock().unwrap(), ["other chat", "slow", "a", "b", "c", "d"]);
 }
+
+#[tokio::test]
+async fn pending_updates_can_be_dropped() {
+    let api = FakeApi::start(move |request| match request.api_method() {
+        "getMe" => ok(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "Echo_Bot"})),
+        // What came while the bot was away: only the last, as offset -1 asks.
+        "getUpdates" if request.json()["offset"] == -1 => {
+            ok(json!([{"update_id": 30, "message": in_chat(1, chat(5, "private"), "old")}]))
+        }
+        "getUpdates" if request.json()["offset"] == 31 => {
+            ok(json!([{"update_id": 31, "message": in_chat(2, chat(5, "private"), "new")}]))
+        }
+        "getUpdates" => ok(json!([])),
+        other => panic!("{other}"),
+    })
+    .await;
+    let log: Log = Arc::default();
+    let (l1, l2, done) = (log.clone(), log.clone(), log.clone());
+    let dispatcher = Dispatcher::new()
+        .drop_pending_updates()
+        .on_start(move |_| {
+            let log = l1.clone();
+            async move {
+                record(&log, "start".into());
+                Ok(())
+            }
+        })
+        .on_message(filters::all(), move |_, message: Message| {
+            let log = l2.clone();
+            async move {
+                record(&log, message.text.unwrap_or_default());
+                Ok(())
+            }
+        });
+    let running = dispatcher.run_until(api.bot(), async move {
+        while done.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("it ran")
+        .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["start", "new"]);
+    let polls: Vec<_> = api
+        .requests()
+        .into_iter()
+        .filter(|r| r.api_method() == "getUpdates")
+        .collect();
+    let first = polls[0].json();
+    assert_eq!(
+        (
+            first["offset"].clone(),
+            first["limit"].clone(),
+            first["timeout"].clone()
+        ),
+        (json!(-1), json!(1), json!(0))
+    );
+    assert_eq!(first["allowed_updates"], json!(["message"]));
+    assert_eq!(polls[1].json()["offset"], 31);
+}
+
+#[tokio::test]
+async fn a_poller_drops_what_it_holds_too() {
+    let api = FakeApi::start(move |request| match request.json()["offset"].as_i64() {
+        None => ok(json!([
+            {"update_id": 1, "message": in_chat(1, chat(5, "private"), "a")},
+            {"update_id": 2, "message": in_chat(2, chat(5, "private"), "b")},
+        ])),
+        Some(-1) => ok(json!([])),
+        Some(3) => ok(json!([{"update_id": 3, "message": in_chat(3, chat(5, "private"), "c")}])),
+        Some(other) => panic!("offset {other}"),
+    })
+    .await;
+    let mut poller = api.bot().poller().timeout(0);
+    assert_eq!(poller.next().await.unwrap().update_id, 1);
+    poller.drop_pending().await.unwrap();
+    assert_eq!(poller.next().await.unwrap().update_id, 3);
+}
