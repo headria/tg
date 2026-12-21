@@ -72,4 +72,7 @@ pub use bot::{Bot, BotBuilder, Method, Request};
 pub use error::{ApiError, Error};
 pub use input_file::InputFile;
 pub use polling::Poller;
+/// The SQLite library that [`session::SqliteStorage`] keeps sessions with.
+#[cfg(feature = "sqlite")]
+pub use rusqlite;
 pub use types::{ChatId, MessageOrTrue, ParseMode, ReplyMarkup};

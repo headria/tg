@@ -140,6 +140,202 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Storage<T> for Fil
     }
 }
 
+/// A session as [`Enhanced`] keeps it: the value, as JSON, with the
+/// version of its shape and when it expires.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct Stamped {
+    /// How many migrations the value has been through.
+    #[serde(rename = "v")]
+    pub version: u32,
+    /// When it expires, in milliseconds since the Unix epoch.
+    #[serde(rename = "e", default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[serde(rename = "d")]
+    pub value: serde_json::Value,
+}
+
+type Migration = Box<dyn Fn(serde_json::Value) -> serde_json::Value + Send + Sync>;
+
+/// A storage that forgets sessions some time after they were last saved,
+/// and brings old ones up to date as they are read, as grammY's
+/// `enhanceStorage`. It keeps [`Stamped`] values in the storage it wraps.
+///
+/// ```
+/// use std::time::Duration;
+/// use tg_botapi::session::{Enhanced, MemoryStorage};
+///
+/// let storage = Enhanced::new(MemoryStorage::new())
+///     .time_to_live(Duration::from_secs(24 * 60 * 60))
+///     // Sessions were a bare count; now they are an object.
+///     .migration(|count| serde_json::json!({ "count": count }));
+/// # let _ = storage;
+/// ```
+pub struct Enhanced<S> {
+    inner: S,
+    time_to_live: Option<std::time::Duration>,
+    migrations: Vec<Migration>,
+}
+
+impl<S: Storage<Stamped>> Enhanced<S> {
+    pub fn new(inner: S) -> Self {
+        Self {
+            inner,
+            time_to_live: None,
+            migrations: Vec::new(),
+        }
+    }
+
+    /// Forgets a session this long after it was last saved.
+    pub fn time_to_live(mut self, time_to_live: std::time::Duration) -> Self {
+        self.time_to_live = Some(time_to_live);
+        self
+    }
+
+    /// The next change of the sessions' shape: a value saved before it was
+    /// added is changed by it, and by the ones after, when it is read.
+    pub fn migration(
+        mut self,
+        migrate: impl Fn(serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+    ) -> Self {
+        self.migrations.push(Box::new(migrate));
+        self
+    }
+
+    pub fn inner(&self) -> &S {
+        &self.inner
+    }
+
+    fn now() -> u64 {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.map_or(0, |since| since.as_millis() as u64)
+    }
+}
+
+impl<T, S> Storage<T> for Enhanced<S>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+    S: Storage<Stamped>,
+{
+    async fn read(&self, key: &str) -> Result<Option<T>, BoxError> {
+        let Some(stamped) = self.inner.read(key).await? else {
+            return Ok(None);
+        };
+        if stamped.expires_at.is_some_and(|expires_at| expires_at <= Self::now()) {
+            self.inner.delete(key).await?;
+            return Ok(None);
+        }
+        let from = (stamped.version as usize).min(self.migrations.len());
+        let value = self.migrations[from..]
+            .iter()
+            .fold(stamped.value, |value, migrate| migrate(value));
+        Ok(Some(serde_json::from_value(value)?))
+    }
+
+    async fn write(&self, key: &str, value: &T) -> Result<(), BoxError> {
+        let stamped = Stamped {
+            version: self.migrations.len() as u32,
+            expires_at: self
+                .time_to_live
+                .map(|time_to_live| Self::now().saturating_add(time_to_live.as_millis() as u64)),
+            value: serde_json::to_value(value)?,
+        };
+        self.inner.write(key, &stamped).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), BoxError> {
+        self.inner.delete(key).await
+    }
+}
+
+/// Sessions kept as JSON in an SQLite database, in a table of their own.
+#[cfg(feature = "sqlite")]
+pub struct SqliteStorage {
+    connection: Arc<Mutex<rusqlite::Connection>>,
+    table: String,
+}
+
+#[cfg(feature = "sqlite")]
+impl SqliteStorage {
+    /// Keeps sessions in the database at `path`, made if it doesn't exist,
+    /// in the table `sessions`.
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, BoxError> {
+        Self::with_connection(rusqlite::Connection::open(path)?, "sessions")
+    }
+
+    /// Keeps sessions in memory, for tests.
+    pub fn in_memory() -> Result<Self, BoxError> {
+        Self::with_connection(rusqlite::Connection::open_in_memory()?, "sessions")
+    }
+
+    /// Keeps sessions in a table of this name, of letters, digits and
+    /// underscores, made if it doesn't exist, in an open database.
+    pub fn with_connection(connection: rusqlite::Connection, table: &str) -> Result<Self, BoxError> {
+        let named = !table.is_empty()
+            && !table.starts_with(|ch: char| ch.is_ascii_digit())
+            && table.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        if !named {
+            return Err(format!("not a table name: {table:?}").into());
+        }
+        connection.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)"
+        ))?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+            table: table.to_owned(),
+        })
+    }
+
+    /// Runs `work` on the connection away from the async workers.
+    async fn run<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&rusqlite::Connection, &str) -> rusqlite::Result<R> + Send + 'static,
+    ) -> Result<R, BoxError> {
+        let (connection, table) = (self.connection.clone(), self.table.clone());
+        let result = tokio::task::spawn_blocking(move || work(&connection.lock().unwrap(), &table)).await?;
+        Ok(result?)
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Storage<T> for SqliteStorage {
+    async fn read(&self, key: &str) -> Result<Option<T>, BoxError> {
+        use rusqlite::OptionalExtension;
+        let key = key.to_owned();
+        let text: Option<String> = self
+            .run(move |connection, table| {
+                connection
+                    .query_row(&format!("SELECT value FROM {table} WHERE key = ?1"), [key], |row| {
+                        row.get(0)
+                    })
+                    .optional()
+            })
+            .await?;
+        Ok(match text {
+            Some(text) => Some(serde_json::from_str(&text)?),
+            None => None,
+        })
+    }
+
+    async fn write(&self, key: &str, value: &T) -> Result<(), BoxError> {
+        let (key, text) = (key.to_owned(), serde_json::to_string(value)?);
+        self.run(move |connection, table| {
+            connection.execute(
+                &format!("INSERT INTO {table} (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value"),
+                [key, text],
+            )
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), BoxError> {
+        let key = key.to_owned();
+        self.run(move |connection, table| connection.execute(&format!("DELETE FROM {table} WHERE key = ?1"), [key]))
+            .await?;
+        Ok(())
+    }
+}
+
 /// What a session is kept for. Messages and the like are keyed by their
 /// chat, and updates without one by their sender; wrap them in [`ByUser`]
 /// or [`ByChatAndUser`] to key them otherwise, or give a key of your own

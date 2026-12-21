@@ -1217,6 +1217,7 @@ dependencies = [
  "bytes",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",

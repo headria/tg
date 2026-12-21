@@ -249,3 +249,134 @@ async fn updates_without_a_key_have_no_session() {
     let error = sessions.get(&update).await.err().unwrap();
     assert!(error.downcast_ref::<NoSessionKey>().is_some());
 }
+
+mod enhanced {
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tg_botapi::session::{Enhanced, MemoryStorage, Sessions, Stamped, Storage};
+
+    #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Profile {
+        name: String,
+        count: u32,
+    }
+
+    #[tokio::test]
+    async fn sessions_expire_after_their_time_to_live() {
+        let storage = Enhanced::new(MemoryStorage::new()).time_to_live(Duration::from_millis(60));
+        let sessions = Sessions::new(storage, Profile::default);
+        sessions.update(&7i64, |profile| profile.count = 3).await.unwrap();
+        assert_eq!(sessions.get(&7i64).await.unwrap().count, 3);
+        let stamped = sessions.storage().inner().read("7").await.unwrap().unwrap();
+        assert!(stamped.expires_at.is_some() && stamped.version == 0);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(sessions.get(&7i64).await.unwrap().count, 0);
+        // The expired one is gone from the storage it was in.
+        assert!(sessions.storage().inner().is_empty());
+    }
+
+    #[tokio::test]
+    async fn old_sessions_are_migrated_as_they_are_read() {
+        let inner = MemoryStorage::new();
+        inner
+            .write(
+                "a",
+                &Stamped {
+                    version: 0,
+                    expires_at: None,
+                    value: json!(5),
+                },
+            )
+            .await
+            .unwrap();
+        inner
+            .write(
+                "b",
+                &Stamped {
+                    version: 1,
+                    expires_at: None,
+                    value: json!({"count": 6}),
+                },
+            )
+            .await
+            .unwrap();
+        let storage = Enhanced::new(inner)
+            .migration(|count| json!({ "count": count }))
+            .migration(|mut value| {
+                value["name"] = json!("anon");
+                value
+            });
+        let a: Profile = storage.read("a").await.unwrap().unwrap();
+        assert_eq!(
+            a,
+            Profile {
+                name: "anon".into(),
+                count: 5
+            }
+        );
+        let b: Profile = storage.read("b").await.unwrap().unwrap();
+        assert_eq!(
+            b,
+            Profile {
+                name: "anon".into(),
+                count: 6
+            }
+        );
+        assert_eq!(Storage::<Profile>::read(&storage, "c").await.unwrap(), None);
+
+        // Written back at the newest version, with no expiry.
+        storage.write("a", &a).await.unwrap();
+        let stamped = storage.inner().read("a").await.unwrap().unwrap();
+        assert_eq!(
+            stamped,
+            Stamped {
+                version: 2,
+                expires_at: None,
+                value: json!({"name": "anon", "count": 5})
+            }
+        );
+        Storage::<Profile>::delete(&storage, "a").await.unwrap();
+        assert_eq!(storage.inner().len(), 1);
+    }
+}
+
+#[cfg(feature = "sqlite")]
+mod sqlite {
+    use tg_botapi::session::{Sessions, SqliteStorage, Storage};
+
+    #[tokio::test]
+    async fn sessions_are_kept_in_sqlite() {
+        let directory = std::env::temp_dir().join(format!("tg-botapi-sqlite-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("sessions.db");
+        {
+            let sessions = Sessions::new(SqliteStorage::open(&path).unwrap(), || 0u32);
+            sessions.update(&1i64, |count| *count += 2).await.unwrap();
+            sessions.update(&1i64, |count| *count += 3).await.unwrap();
+            sessions.update(&2i64, |count| *count += 1).await.unwrap();
+        }
+        let storage = SqliteStorage::open(&path).unwrap();
+        assert_eq!(Storage::<u32>::read(&storage, "1").await.unwrap(), Some(5));
+        Storage::<u32>::delete(&storage, "1").await.unwrap();
+        assert_eq!(Storage::<u32>::read(&storage, "1").await.unwrap(), None);
+        assert_eq!(Storage::<u32>::read(&storage, "2").await.unwrap(), Some(1));
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert!(SqliteStorage::in_memory().is_ok());
+        assert!(SqliteStorage::with_connection(open(), "bad name").is_err());
+        assert!(SqliteStorage::with_connection(open(), "1st").is_err());
+        assert!(SqliteStorage::with_connection(open(), "").is_err());
+        let custom = SqliteStorage::with_connection(open(), "bot_sessions").unwrap();
+        custom.write("k", &"v".to_owned()).await.unwrap();
+        assert_eq!(
+            Storage::<String>::read(&custom, "k").await.unwrap().as_deref(),
+            Some("v")
+        );
+    }
+
+    fn open() -> tg_botapi::rusqlite::Connection {
+        tg_botapi::rusqlite::Connection::open_in_memory().unwrap()
+    }
+}
