@@ -40,6 +40,7 @@ mod bot;
 pub mod dispatcher;
 mod error;
 mod input_file;
+pub mod keyboard;
 mod polling;
 pub mod types;
 pub mod webhook;

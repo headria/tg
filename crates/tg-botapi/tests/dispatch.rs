@@ -200,3 +200,83 @@ fn commands_for_another_bot_are_left_alone() {
     assert!(!check("/start@other_bot"));
     assert!(!check("/stop"));
 }
+
+macro_rules! logs {
+    ($log:expr, $name:literal) => {{
+        let log = $log.clone();
+        move |_, _| {
+            let log = log.clone();
+            async move {
+                record(&log, $name.to_string());
+                Ok(())
+            }
+        }
+    }};
+}
+
+#[tokio::test]
+async fn every_kind_of_update_has_its_handler() {
+    let me: tg_botapi::types::BotFullInfo =
+        serde_json::from_value(json!({"id": 42, "is_bot": true, "first_name": "Echo", "username": "Echo_Bot"}))
+            .unwrap();
+    let ctx = tg_botapi::dispatcher::Context {
+        bot: tg_botapi::Bot::new(TOKEN),
+        me: Arc::new(me),
+    };
+    let log: Log = Arc::default();
+    let dispatcher = Dispatcher::new()
+        .on_guest_message(filters::all(), logs!(log, "guest"))
+        .on_edited_business_message(filters::all(), logs!(log, "edited business"))
+        .on_purchased_paid_media(filters::all(), logs!(log, "paid media"))
+        .on_chat_boost(filters::all(), logs!(log, "boost"))
+        .on_managed_bot(filters::all(), logs!(log, "managed"))
+        .on_stopped_message_generation(filters::all(), logs!(log, "stopped"))
+        .on_business_connection(filters::all(), logs!(log, "-"))
+        .on_deleted_business_messages(filters::all(), logs!(log, "-"))
+        .on_message_reaction_count(filters::all(), logs!(log, "-"))
+        .on_widget_query(filters::all(), logs!(log, "-"))
+        .on_shared_widget_query(filters::all(), logs!(log, "-"))
+        .on_removed_chat_boost(filters::all(), logs!(log, "-"))
+        .on_subscription(filters::all(), logs!(log, "-"));
+    // Every kind that a handler takes is asked for, and only those.
+    let asked = dispatcher.allowed_updates();
+    for kind in [
+        "guest_message",
+        "edited_business_message",
+        "purchased_paid_media",
+        "chat_boost",
+        "managed_bot",
+        "stopped_message_generation",
+        "business_connection",
+        "deleted_business_messages",
+        "message_reaction_count",
+        "widget_query",
+        "shared_widget_query",
+        "removed_chat_boost",
+        "subscription",
+    ] {
+        assert!(asked.iter().any(|asked| asked == kind), "{kind} isn't asked for");
+    }
+    assert_eq!(asked.len(), 13);
+
+    let updates: Vec<tg_botapi::types::Update> = serde_json::from_value(json!([
+        {"update_id": 1, "guest_message": in_chat(1, chat(5, "private"), "hi")},
+        {"update_id": 2, "edited_business_message": in_chat(2, chat(5, "private"), "edited")},
+        {"update_id": 3, "purchased_paid_media": {"from": user(5, "Ada"), "paid_media_payload": "p"}},
+        {"update_id": 4, "chat_boost": {"chat": chat(-100, "channel"), "boost": {
+            "boost_id": "b", "add_date": 1, "expiration_date": 2,
+            "source": {"source": "premium", "user": user(5, "Ada")}}}},
+        {"update_id": 5, "managed_bot": {"user": user(5, "Ada"), "bot": user(77, "Helper")}},
+        {"update_id": 6, "stopped_message_generation": {"chat": chat(5, "private"), "draft_id": 9}},
+        // Nothing takes a plain message here.
+        {"update_id": 7, "message": in_chat(3, chat(5, "private"), "plain")},
+    ]))
+    .unwrap();
+    for update in &updates {
+        dispatcher.dispatch(&ctx, update).await;
+    }
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["guest", "edited business", "paid media", "boost", "managed", "stopped"]
+    );
+}

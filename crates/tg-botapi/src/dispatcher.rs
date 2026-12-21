@@ -97,7 +97,7 @@ macro_rules! handlers {
                 F: Future<Output = HandlerResult> + Send + 'static,
             {
                 self.add(stringify!($field), Arc::new(move |ctx, update| {
-                    let item = update.$field.as_deref()?;
+                    let item: &$ty = update.$field.as_ref()?;
                     filter.check(item, ctx).then(|| Box::pin(handler(ctx.clone(), item.clone())) as BoxFuture)
                 }))
             }
@@ -172,6 +172,30 @@ impl Dispatcher {
         on_pre_checkout_query, pre_checkout_query, PreCheckoutQuery;
         on_poll, poll, Poll;
         on_poll_answer, poll_answer, PollAnswer;
+        /// Business accounts connecting the bot, changing what it may do,
+        /// or disconnecting it.
+        on_business_connection, business_connection, BusinessConnection;
+        on_edited_business_message, edited_business_message, Message;
+        on_deleted_business_messages, deleted_business_messages, BusinessMessagesDeleted;
+        /// Messages to the bot in chats that it was asked into as a guest.
+        on_guest_message, guest_message, Message;
+        /// The counts of a message's anonymous reactions changing.
+        on_message_reaction_count, message_reaction_count, MessageReactionCountUpdated;
+        /// Users acting on the bot's widgets.
+        on_widget_query, widget_query, WidgetQuery;
+        /// Users acting on copies of the bot's widgets that someone shared.
+        on_shared_widget_query, shared_widget_query, SharedWidgetQuery;
+        /// Users paying for paid media that the bot sent.
+        on_purchased_paid_media, purchased_paid_media, PaidMediaPurchased;
+        /// Boosts added to chats that the bot is an admin of, or changed.
+        on_chat_boost, chat_boost, ChatBoostUpdated;
+        on_removed_chat_boost, removed_chat_boost, ChatBoostRemoved;
+        /// Bots that the bot manages being made or changed.
+        on_managed_bot, managed_bot, ManagedBotUpdated;
+        /// Users' subscriptions to the bot changing.
+        on_subscription, subscription, BotSubscriptionUpdated;
+        /// Users stopping a draft that the bot was streaming to them.
+        on_stopped_message_generation, stopped_message_generation, MessageGenerationStopped;
     }
 
     /// Every update, of every kind.
