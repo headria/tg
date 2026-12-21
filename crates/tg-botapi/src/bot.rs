@@ -37,6 +37,27 @@ struct Inner {
     throttle: Option<Throttle>,
     parse_mode: Option<String>,
     retries: Retries,
+    transforms: Vec<Transform>,
+    observers: Vec<Observer>,
+}
+
+/// Changes a request's parameters, by its method's name, before it is sent:
+/// see [`BotBuilder::transform`].
+pub type Transform = Arc<dyn Fn(&str, &mut Value) + Send + Sync>;
+
+/// Sees each request once it is answered: see [`BotBuilder::observe`].
+pub type Observer = Arc<dyn Fn(&Call<'_>) + Send + Sync>;
+
+/// A request and how it went, as an [observer](BotBuilder::observe) sees it.
+#[derive(Debug)]
+pub struct Call<'a> {
+    pub method: &'static str,
+    /// Its parameters as sent; files as `attach://` names.
+    pub params: &'a Value,
+    /// From when it was first sent to its answer, waits for flood limits
+    /// and tries again included.
+    pub elapsed: Duration,
+    pub result: Result<(), &'a Error>,
 }
 
 impl fmt::Debug for Bot {
@@ -59,6 +80,8 @@ pub struct BotBuilder {
     throttle: Option<Throttle>,
     parse_mode: Option<String>,
     retries: Retries,
+    transforms: Vec<Transform>,
+    observers: Vec<Observer>,
 }
 
 impl BotBuilder {
@@ -121,6 +144,23 @@ impl BotBuilder {
         self
     }
 
+    /// Changes every request's parameters before it is sent, after the
+    /// [parse mode](Self::parse_mode) is filled in, as grammY's API
+    /// transformers: to set an option everywhere, or to log. Called with
+    /// the method's name, such as `"sendMessage"`, in the order added.
+    pub fn transform(mut self, transform: impl Fn(&str, &mut Value) + Send + Sync + 'static) -> Self {
+        self.transforms.push(Arc::new(transform));
+        self
+    }
+
+    /// Sees every request once it is answered, or failed: its method,
+    /// parameters, how long it took and whether it worked, for logs and
+    /// metrics.
+    pub fn observe(mut self, observer: impl Fn(&Call<'_>) + Send + Sync + 'static) -> Self {
+        self.observers.push(Arc::new(observer));
+        self
+    }
+
     pub fn build(self) -> Bot {
         let http = self.client.unwrap_or_else(|| {
             reqwest::Client::builder()
@@ -139,6 +179,8 @@ impl BotBuilder {
                 throttle: self.throttle,
                 parse_mode: self.parse_mode,
                 retries: self.retries,
+                transforms: self.transforms,
+                observers: self.observers,
             }),
         }
     }
@@ -186,6 +228,8 @@ impl Bot {
                 times: 0,
                 delay: Duration::from_secs(1),
             },
+            transforms: Vec::new(),
+            observers: Vec::new(),
         }
     }
 
@@ -210,6 +254,28 @@ impl Bot {
                 defaults::gift_parse_mode(&mut value, mode);
             }
         }
+        for transform in &self.inner.transforms {
+            transform(M::NAME, &mut value);
+        }
+        if self.inner.observers.is_empty() {
+            return self.exchange::<M>(&value, uploads).await;
+        }
+        let started = std::time::Instant::now();
+        let result = self.exchange::<M>(&value, uploads).await;
+        let call = Call {
+            method: M::NAME,
+            params: &value,
+            elapsed: started.elapsed(),
+            result: result.as_ref().map(drop),
+        };
+        for observer in &self.inner.observers {
+            observer(&call);
+        }
+        result
+    }
+
+    /// Sends a request's parameters and files, and reads its answer.
+    async fn exchange<M: Method>(&self, value: &Value, uploads: Vec<InputFile>) -> Result<M::Output, Error> {
         let mut files = Vec::with_capacity(uploads.len());
         for upload in uploads {
             files.push(read(upload).await?);
@@ -229,9 +295,9 @@ impl Bot {
         loop {
             let request = self.inner.http.post(&url).timeout(timeout);
             let request = if files.is_empty() {
-                request.json(&value)
+                request.json(value)
             } else {
-                request.multipart(form(&value, &files))
+                request.multipart(form(value, &files))
             };
             let retry = retried < self.inner.retries.times;
             let response = match request.send().await {

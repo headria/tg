@@ -445,3 +445,54 @@ async fn formatted_text_is_sent_with_its_entities() {
         (&json!([]), &serde_json::Value::Null)
     );
 }
+
+#[tokio::test]
+async fn requests_are_transformed_and_observed() {
+    use std::sync::{Arc, Mutex};
+    let api = FakeApi::start(|request| match request.api_method() {
+        "sendMessage" => ok(message(10, 7, "Hi")),
+        _ => error(400, "Bad Request: chat not found"),
+    })
+    .await;
+    let seen: Arc<Mutex<Vec<(String, bool, serde_json::Value)>>> = Arc::default();
+    let log = seen.clone();
+    let bot = Bot::builder(TOKEN)
+        .api_url(api.url())
+        .parse_mode(ParseMode::Html)
+        .transform(|method, params| {
+            if method == "sendMessage" {
+                params["disable_notification"] = json!(true);
+            }
+        })
+        .transform(|_, params| {
+            // After the parse mode, and after the transform before.
+            assert_eq!(params.get("parse_mode").is_some(), params.get("text").is_some());
+            params["protect_content"] = json!(params.get("disable_notification").is_some());
+        })
+        .observe(move |call| {
+            log.lock()
+                .unwrap()
+                .push((call.method.to_owned(), call.result.is_ok(), call.params.clone()));
+            assert!(call.elapsed < Duration::from_secs(5));
+        })
+        .build();
+    bot.send_message(7, "Hi").await.unwrap();
+    let sent = api.last().json();
+    assert_eq!(
+        (&sent["disable_notification"], &sent["protect_content"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(sent["parse_mode"], "HTML");
+    assert!(bot.get_chat(8).await.is_err());
+    assert_eq!(api.last().json()["protect_content"], json!(false));
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.iter()
+            .map(|(method, ok, _)| (method.as_str(), *ok))
+            .collect::<Vec<_>>(),
+        [("sendMessage", true), ("getChat", false)]
+    );
+    assert_eq!(seen[0].2, sent);
+    assert!(!format!("{:?}", seen[1].2).contains("secret"), "the token stays out");
+}
