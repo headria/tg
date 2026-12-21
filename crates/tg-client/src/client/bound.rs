@@ -248,3 +248,124 @@ impl super::Story {
         }
     }
 }
+
+/// Kurigram's bound methods on received gifts, each a request of
+/// [`Client`] for the gift's [reference](super::SavedGift::reference).
+impl super::SavedGift {
+    fn reference_or_error(&self) -> Result<&super::GiftRef, Error> {
+        self.reference
+            .as_ref()
+            .ok_or(Error::Unexpected("the gift carries no reference to it"))
+    }
+
+    /// Shows the gift on its owner's profile.
+    pub async fn show(&self, client: &Client) -> Result<(), Error> {
+        client.show_gift(self.reference_or_error()?, true).await
+    }
+
+    /// Hides the gift from its owner's profile.
+    pub async fn hide(&self, client: &Client) -> Result<(), Error> {
+        client.show_gift(self.reference_or_error()?, false).await
+    }
+
+    /// Turns the gift into Stars.
+    pub async fn convert(&self, client: &Client) -> Result<(), Error> {
+        client.convert_gift(self.reference_or_error()?).await
+    }
+
+    /// Makes the gift unique, as [`Client::upgrade_gift`] does.
+    pub async fn upgrade(
+        &self,
+        client: &Client,
+        keep_original_details: bool,
+        pay: bool,
+    ) -> Result<enums::Updates, Error> {
+        client
+            .upgrade_gift(self.reference_or_error()?, keep_original_details, pay)
+            .await
+    }
+
+    /// Gives the unique gift to someone else, as [`Client::transfer_gift`] does.
+    pub async fn transfer(&self, client: &Client, to: PeerId, pay: bool) -> Result<enums::Updates, Error> {
+        client.transfer_gift(self.reference_or_error()?, to, pay).await
+    }
+
+    /// Puts the unique gift up for resale at a price, or with `None`, takes
+    /// it off.
+    pub async fn set_price(&self, client: &Client, price: Option<super::StarsAmount>) -> Result<(), Error> {
+        client.set_gift_price(self.reference_or_error()?, price).await
+    }
+}
+
+/// Kurigram's bound methods on folders, each one changing the folder and
+/// [saving](Client::save_folder) it.
+impl super::Folder {
+    /// Saves the folder as it is now.
+    pub async fn save(&self, client: &Client) -> Result<(), Error> {
+        client.save_folder(self).await
+    }
+
+    pub async fn delete(&self, client: &Client) -> Result<(), Error> {
+        client.delete_folder(self.id).await
+    }
+
+    /// Adds a chat to the folder, out of those kept out of it. A pinned
+    /// chat is in it already.
+    pub async fn include_chat(&mut self, client: &Client, chat: PeerId) -> Result<(), Error> {
+        self.excluded.retain(|excluded| *excluded != chat);
+        if !self.included.contains(&chat) && !self.pinned.contains(&chat) {
+            self.included.push(chat);
+        }
+        self.save(client).await
+    }
+
+    /// Keeps a chat out of the folder, even if its kind is in it.
+    pub async fn exclude_chat(&mut self, client: &Client, chat: PeerId) -> Result<(), Error> {
+        self.included.retain(|included| *included != chat);
+        self.pinned.retain(|pinned| *pinned != chat);
+        if !self.excluded.contains(&chat) {
+            self.excluded.push(chat);
+        }
+        self.save(client).await
+    }
+
+    /// Pins a chat at the folder's top, after those pinned already, which
+    /// puts it in the folder.
+    pub async fn pin_chat(&mut self, client: &Client, chat: PeerId) -> Result<(), Error> {
+        self.excluded.retain(|excluded| *excluded != chat);
+        self.included.retain(|included| *included != chat);
+        if !self.pinned.contains(&chat) {
+            self.pinned.push(chat);
+        }
+        self.save(client).await
+    }
+
+    /// Takes a chat out of the folder's own lists: neither in it by name,
+    /// nor pinned, nor kept out.
+    pub async fn remove_chat(&mut self, client: &Client, chat: PeerId) -> Result<(), Error> {
+        self.included.retain(|included| *included != chat);
+        self.pinned.retain(|pinned| *pinned != chat);
+        self.excluded.retain(|excluded| *excluded != chat);
+        self.save(client).await
+    }
+
+    /// Sets the color of the folder's tag, from 0 to 6, or none.
+    pub async fn update_color(&mut self, client: &Client, color: Option<i32>) -> Result<(), Error> {
+        self.color = color;
+        self.save(client).await
+    }
+
+    /// Makes a link that shares the folder with some of its chats, as
+    /// [`Client::create_folder_link`] does. The folder becomes the shared
+    /// one that comes back.
+    pub async fn create_invite_link(
+        &mut self,
+        client: &Client,
+        title: &str,
+        chats: &[PeerId],
+    ) -> Result<super::FolderLink, Error> {
+        let (folder, link) = client.create_folder_link(self.id, title, chats).await?;
+        *self = folder;
+        Ok(link)
+    }
+}

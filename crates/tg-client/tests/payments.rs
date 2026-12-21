@@ -1097,3 +1097,49 @@ fn payment_queries_become_events() {
         }
     );
 }
+
+#[tokio::test]
+async fn a_received_gift_manages_itself() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let me = PeerId::User(ME);
+    let mut mine = client.saved_gifts(me);
+    let gift = mine.next().await.unwrap().unwrap();
+    assert_eq!(gift.reference, Some(GiftRef::Message(11)));
+    let user_gift: enums::InputSavedStarGift = types::InputSavedStarGiftUser { msg_id: 11 }.into();
+
+    gift.hide(&client).await.unwrap();
+    gift.show(&client).await.unwrap();
+    let saved = requests::<functions::payments::SaveStarGift>(&dc);
+    assert_eq!(
+        saved.iter().map(|s| (s.unsave, s.stargift.clone())).collect::<Vec<_>>(),
+        [(true, user_gift.clone()), (false, user_gift.clone())]
+    );
+    gift.convert(&client).await.unwrap();
+    assert_eq!(
+        requests::<functions::payments::ConvertStarGift>(&dc)[0].stargift,
+        user_gift
+    );
+    gift.upgrade(&client, true, false).await.unwrap();
+    let upgraded = &requests::<functions::payments::UpgradeStarGift>(&dc)[0];
+    assert_eq!((&upgraded.stargift, upgraded.keep_original_details), (&user_gift, true));
+    gift.transfer(&client, PeerId::User(ADA), false).await.unwrap();
+    let transferred = &requests::<functions::payments::TransferStarGift>(&dc)[0];
+    assert_eq!((&transferred.stargift, &transferred.to_id), (&user_gift, &ada()));
+    gift.set_price(&client, Some(StarsAmount::stars(9))).await.unwrap();
+    assert_eq!(
+        requests::<functions::payments::UpdateStarGiftPrice>(&dc)[0].stargift,
+        user_gift
+    );
+
+    let mut lost = gift.clone();
+    lost.reference = None;
+    let asked = dc.calls().len();
+    assert!(lost.show(&client).await.is_err());
+    assert!(lost.hide(&client).await.is_err());
+    assert!(lost.convert(&client).await.is_err());
+    assert!(lost.upgrade(&client, false, false).await.is_err());
+    assert!(lost.transfer(&client, me, false).await.is_err());
+    assert!(lost.set_price(&client, None).await.is_err());
+    assert_eq!(dc.calls().len(), asked);
+}

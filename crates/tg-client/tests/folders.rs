@@ -87,6 +87,28 @@ async fn fake() -> FakeDc {
             }
             .into()];
             result(suggested)
+        } else if call.is::<functions::chatlists::ExportChatlistInvite>() {
+            let shared = types::DialogFilterChatlist {
+                has_my_invites: true,
+                title_noanimate: false,
+                id: 4,
+                title: title("Shared now"),
+                emoticon: None,
+                color: None,
+                pinned_peers: Vec::new(),
+                include_peers: vec![club()],
+            };
+            result(enums::chatlists::ExportedChatlistInvite::from(
+                types::chatlists::ExportedChatlistInvite {
+                    filter: shared.into(),
+                    invite: types::ExportedChatlistInvite {
+                        title: "Ours".into(),
+                        url: "https://t.me/addlist/abc".into(),
+                        peers: vec![types::PeerChannel { channel_id: CLUB }.into()],
+                    }
+                    .into(),
+                },
+            ))
         } else if call.is::<functions::messages::UpdateDialogFilter>()
             || call.is::<functions::messages::UpdateDialogFiltersOrder>()
             || call.is::<functions::messages::ToggleDialogFilterTags>()
@@ -217,4 +239,90 @@ async fn folders_are_saved_deleted_and_ordered() {
     );
     client.show_folder_tags(true).await.unwrap();
     assert!(requests::<functions::messages::ToggleDialogFilterTags>(&dc)[0].enabled);
+}
+
+/// The lists of the folder that each save sent: included, pinned, excluded.
+fn saved_lists(dc: &FakeDc) -> Vec<(usize, usize, usize, Option<i32>)> {
+    requests::<functions::messages::UpdateDialogFilter>(dc)
+        .iter()
+        .filter_map(|saved| match &saved.filter {
+            Some(enums::DialogFilter::DialogFilter(filter)) => Some((
+                filter.include_peers.len(),
+                filter.pinned_peers.len(),
+                filter.exclude_peers.len(),
+                filter.color,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_folder_changes_and_saves_itself() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let (ada, club) = (PeerId::User(ADA), PeerId::Channel(CLUB));
+    let mut folder = Folder::new(4, "Friends");
+
+    folder.include_chat(&client, ada).await.unwrap();
+    folder.include_chat(&client, ada).await.unwrap();
+    assert_eq!(folder.included, [ada]);
+    // Pinned: in the folder, so no longer among those included by name.
+    folder.pin_chat(&client, ada).await.unwrap();
+    folder.pin_chat(&client, ada).await.unwrap();
+    assert_eq!((folder.included.len(), folder.pinned.as_slice()), (0, &[ada][..]));
+    folder.include_chat(&client, ada).await.unwrap();
+    assert!(folder.included.is_empty());
+    folder.exclude_chat(&client, ada).await.unwrap();
+    folder.exclude_chat(&client, ada).await.unwrap();
+    assert_eq!((folder.pinned.len(), folder.excluded.as_slice()), (0, &[ada][..]));
+    // Included again, it is no longer kept out.
+    folder.include_chat(&client, ada).await.unwrap();
+    assert_eq!((folder.included.as_slice(), folder.excluded.len()), (&[ada][..], 0));
+    folder.exclude_chat(&client, ada).await.unwrap();
+    assert_eq!((folder.included.len(), folder.excluded.as_slice()), (0, &[ada][..]));
+    folder.pin_chat(&client, ada).await.unwrap();
+    assert_eq!((folder.pinned.as_slice(), folder.excluded.len()), (&[ada][..], 0));
+    folder.include_chat(&client, club).await.unwrap();
+    folder.remove_chat(&client, ada).await.unwrap();
+    assert_eq!((folder.included.as_slice(), folder.pinned.len()), (&[club][..], 0));
+    folder.exclude_chat(&client, ada).await.unwrap();
+    folder.remove_chat(&client, ada).await.unwrap();
+    assert!(folder.excluded.is_empty());
+    folder.update_color(&client, Some(2)).await.unwrap();
+    folder.save(&client).await.unwrap();
+
+    assert_eq!(
+        saved_lists(&dc),
+        [
+            (1, 0, 0, None),
+            (1, 0, 0, None),
+            (0, 1, 0, None),
+            (0, 1, 0, None),
+            (0, 1, 0, None),
+            (0, 0, 1, None),
+            (0, 0, 1, None),
+            (1, 0, 0, None),
+            (0, 0, 1, None),
+            (0, 1, 0, None),
+            (1, 1, 0, None),
+            (1, 0, 0, None),
+            (1, 0, 1, None),
+            (1, 0, 0, None),
+            (1, 0, 0, Some(2)),
+            (1, 0, 0, Some(2)),
+        ]
+    );
+
+    let link = folder.create_invite_link(&client, "Ours", &[club]).await.unwrap();
+    assert_eq!(link.url, "https://t.me/addlist/abc");
+    assert!(folder.shared && folder.title == "Shared now");
+    let asked = &requests::<functions::chatlists::ExportChatlistInvite>(&dc)[0];
+    assert_eq!(
+        (asked.title.as_str(), asked.peers.as_slice()),
+        ("Ours", &[self::club()][..])
+    );
+    folder.delete(&client).await.unwrap();
+    let deleted = requests::<functions::messages::UpdateDialogFilter>(&dc).pop().unwrap();
+    assert_eq!((deleted.id, deleted.filter), (4, None));
 }
