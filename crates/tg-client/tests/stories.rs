@@ -301,7 +301,51 @@ async fn fake() -> FakeDc {
                 users: Vec::new(),
                 next_offset: next,
             }))
-        } else if call.is::<functions::stories::ActivateStealthMode>() {
+        } else if call.is::<functions::messages::SendMessage>() {
+            let request = functions::messages::SendMessage::from_bytes(&call.query).unwrap();
+            if request.message == "short" {
+                result(enums::Updates::from(types::UpdateShortSentMessage {
+                    out: true,
+                    id: 51,
+                    pts: 0,
+                    pts_count: 0,
+                    date: 1_700_000_000,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                }))
+            } else {
+                updates(vec![
+                    types::UpdateMessageID {
+                        id: 50,
+                        random_id: request.random_id,
+                    }
+                    .into(),
+                    types::UpdateNewMessage {
+                        message: fake_message(50, types::PeerUser { user_id: ADA }.into(), 1, &request.message),
+                        pts: 0,
+                        pts_count: 0,
+                    }
+                    .into(),
+                ])
+            }
+        } else if call.is::<functions::messages::SendMedia>() {
+            let request = functions::messages::SendMedia::from_bytes(&call.query).unwrap();
+            updates(vec![
+                types::UpdateMessageID {
+                    id: 52,
+                    random_id: request.random_id,
+                }
+                .into(),
+                types::UpdateNewMessage {
+                    message: fake_message(52, types::PeerUser { user_id: ME }.into(), 1, ""),
+                    pts: 0,
+                    pts_count: 0,
+                }
+                .into(),
+            ])
+        } else if call.is::<functions::stories::SendReaction>() || call.is::<functions::stories::ActivateStealthMode>()
+        {
             updates(Vec::new())
         } else if call.is::<functions::stories::TogglePinnedToTop>()
             || call.is::<functions::stories::IncrementStoryViews>()
@@ -685,4 +729,68 @@ async fn viewers_are_listed_and_stealth_mode_turned_on() {
         stealth.iter().map(|s| (s.past, s.future)).collect::<Vec<_>>(),
         [(true, false), (false, true)]
     );
+}
+
+#[tokio::test]
+async fn a_story_does_things_itself() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let ada = PeerId::User(ADA);
+    let story = tg_client::Story::from_raw(ada, &item(4, "cap")).unwrap();
+    let ada_peer = client.input_peer(ada).await.unwrap();
+    let to_story: enums::InputReplyTo = types::InputReplyToStory {
+        peer: ada_peer.clone(),
+        story_id: 4,
+    }
+    .into();
+
+    let reply = story.reply_text(&client, "nice").await.unwrap();
+    assert_eq!((reply.id(), reply.text()), (50, "nice"));
+    let sent = &requests::<functions::messages::SendMessage>(&dc)[0];
+    assert_eq!((&sent.peer, sent.reply_to.as_ref()), (&ada_peer, Some(&to_story)));
+    // The short answer is filled in with the story it replies to.
+    let short = story.reply(&client, "short").await.unwrap();
+    let enums::Message::Message(raw) = &short.raw else {
+        panic!("not a message")
+    };
+    assert_eq!(
+        raw.reply_to,
+        Some(
+            types::MessageReplyStoryHeader {
+                peer: types::PeerUser { user_id: ADA }.into(),
+                story_id: 4
+            }
+            .into()
+        )
+    );
+    assert_eq!(short.reply_to_message_id(), None);
+
+    let me = PeerId::User(ME);
+    assert_eq!(story.forward(&client, me).await.unwrap().id(), 52);
+    let media = &requests::<functions::messages::SendMedia>(&dc)[0];
+    assert_eq!(
+        media.media,
+        types::InputMediaStory {
+            peer: ada_peer.clone(),
+            id: 4
+        }
+        .into()
+    );
+    assert_eq!(media.peer, client.input_peer(me).await.unwrap());
+
+    story.react(&client, Some("🔥".into())).await.unwrap();
+    let reacted = &requests::<functions::stories::SendReaction>(&dc)[0];
+    assert_eq!((reacted.story_id, reacted.add_to_recent), (4, true));
+    assert!(story.delete(&client).await.unwrap());
+    assert_eq!(requests::<functions::stories::DeleteStories>(&dc)[0].id, [4]);
+    story.pin(&client, true).await.unwrap();
+    assert!(requests::<functions::stories::TogglePinned>(&dc)[0].pinned);
+    story.read(&client).await.unwrap();
+    assert_eq!(requests::<functions::stories::ReadStories>(&dc)[0].max_id, 4);
+    story.view(&client).await.unwrap();
+    assert_eq!(requests::<functions::stories::IncrementStoryViews>(&dc)[0].id, [4]);
+    assert_eq!(story.link(&client).await.unwrap(), "https://t.me/club/s/4");
+    story.edit(&client, StoryEdit::default()).await.unwrap();
+    let edit = &requests::<functions::stories::EditStory>(&dc)[0];
+    assert_eq!((edit.id, &edit.peer), (4, &ada_peer));
 }

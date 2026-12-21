@@ -170,3 +170,81 @@ impl Message {
         }
     }
 }
+
+/// Kurigram's bound methods on stories, each a request of [`Client`] for
+/// the story's poster and id.
+impl super::Story {
+    /// Sends a message in reply to the story, in its poster's chat.
+    pub async fn reply(&self, client: &Client, message: impl Into<InputMessage>) -> Result<Message, Error> {
+        let message = message
+            .into()
+            .reply_to_story(client.input_peer(self.chat).await?, self.id);
+        client.send_message(self.chat, message).await
+    }
+
+    /// Sends a text in reply to the story.
+    pub async fn reply_text(&self, client: &Client, text: impl Into<String>) -> Result<Message, Error> {
+        self.reply(client, InputMessage::text(text)).await
+    }
+
+    /// Sends the story to a chat, as a message that shows it.
+    pub async fn forward(&self, client: &Client, to: PeerId) -> Result<Message, Error> {
+        let media = tg_tl::types::InputMediaStory {
+            peer: client.input_peer(self.chat).await?,
+            id: self.id,
+        };
+        client.send_message(to, InputMessage::default().media(media)).await
+    }
+
+    /// Changes the story, as [`Client::edit_story`] does.
+    pub async fn edit(&self, client: &Client, edit: super::StoryEdit) -> Result<super::Story, Error> {
+        client.edit_story(self.chat, self.id, edit).await
+    }
+
+    /// Deletes the story. Says whether it was deleted.
+    pub async fn delete(&self, client: &Client) -> Result<bool, Error> {
+        Ok(client.delete_stories(self.chat, &[self.id]).await?.contains(&self.id))
+    }
+
+    /// Keeps the story on the profile after it expires, or not.
+    pub async fn pin(&self, client: &Client, pinned: bool) -> Result<(), Error> {
+        client.pin_stories(self.chat, &[self.id], pinned).await.map(drop)
+    }
+
+    /// Reacts to the story; `None` takes the reaction back.
+    pub async fn react(&self, client: &Client, reaction: Option<Reaction>) -> Result<(), Error> {
+        client.react_to_story(self.chat, self.id, reaction, true).await
+    }
+
+    /// Marks the poster's stories seen up to this one.
+    pub async fn read(&self, client: &Client) -> Result<(), Error> {
+        client.read_stories(self.chat, self.id).await.map(drop)
+    }
+
+    /// Counts a view of the story.
+    pub async fn view(&self, client: &Client) -> Result<(), Error> {
+        client.view_stories(self.chat, &[self.id]).await
+    }
+
+    /// A link to the story.
+    pub async fn link(&self, client: &Client) -> Result<String, Error> {
+        client.story_link(self.chat, self.id).await
+    }
+
+    /// Downloads the story's photo or video into memory; `None` for a
+    /// story without it, as a skipped one.
+    pub async fn download(&self, client: &Client) -> Result<Option<Vec<u8>>, Error> {
+        match self.file() {
+            Some(location) => client.download_to_vec(&location).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Downloads the story's photo or video to a path, returning its size.
+    pub async fn download_to(&self, client: &Client, path: impl AsRef<Path>) -> Result<Option<u64>, Error> {
+        match self.file() {
+            Some(location) => client.download_to_file(&location, path).await.map(Some),
+            None => Ok(None),
+        }
+    }
+}

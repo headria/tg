@@ -258,6 +258,9 @@ pub struct InputMessage {
     /// A rich message, with Telegram's blocks (headings, lists, tables,
     /// photos and more), in place of the text. See [`InputMessage::rich_html`].
     pub rich: Option<enums::InputRichMessage>,
+    /// The story replied to, by its poster and id, in the poster's chat.
+    /// [`Story::reply`](super::Story::reply) sets it.
+    pub story: Option<(enums::InputPeer, i32)>,
 }
 
 impl From<&str> for InputMessage {
@@ -321,6 +324,13 @@ impl InputMessage {
 
     pub fn entities(mut self, entities: Vec<enums::MessageEntity>) -> Self {
         self.entities = entities;
+        self
+    }
+
+    /// Replies to a story of the chat that the message is sent to, by its
+    /// poster and id.
+    pub fn reply_to_story(mut self, poster: enums::InputPeer, story_id: i32) -> Self {
+        self.story = Some((poster, story_id));
         self
     }
 
@@ -572,6 +582,15 @@ impl InputMessage {
     }
 
     pub(super) fn input_reply_to(&self) -> Option<enums::InputReplyTo> {
+        if let Some((peer, story_id)) = &self.story {
+            return Some(
+                types::InputReplyToStory {
+                    peer: peer.clone(),
+                    story_id: *story_id,
+                }
+                .into(),
+            );
+        }
         if self.reply_to.is_none() && self.topic.is_none() {
             let monoforum_peer_id = self.direct_chat.clone()?;
             return Some(types::InputReplyToMonoForum { monoforum_peer_id }.into());
@@ -831,25 +850,34 @@ impl Client {
     /// The whole message that `updateShortSentMessage` stands for.
     async fn short_sent(&self, sent: types::UpdateShortSentMessage, chat: PeerId, message: &InputMessage) -> Message {
         let me = self.inner.state.lock().await.session.user_id;
-        let reply_to = message.input_reply_to().map(|_| {
-            types::MessageReplyHeader {
-                reply_to_scheduled: false,
-                forum_topic: message.topic.is_some(),
-                quote: false,
-                reply_to_ephemeral: false,
-                reply_to_msg_id: message.reply_to.or(message.topic),
-                reply_to_peer_id: None,
-                reply_from: None,
-                reply_media: None,
-                reply_to_top_id: message.topic.filter(|_| message.reply_to.is_some()),
-                quote_text: None,
-                quote_entities: None,
-                quote_offset: None,
-                todo_item_id: None,
-                poll_option: None,
-                quote_rich: None,
+        let story = message.story.as_ref().map(|(_, story_id)| {
+            types::MessageReplyStoryHeader {
+                peer: chat.to_peer(),
+                story_id: *story_id,
             }
             .into()
+        });
+        let reply_to = story.or_else(|| {
+            message.input_reply_to().map(|_| {
+                types::MessageReplyHeader {
+                    reply_to_scheduled: false,
+                    forum_topic: message.topic.is_some(),
+                    quote: false,
+                    reply_to_ephemeral: false,
+                    reply_to_msg_id: message.reply_to.or(message.topic),
+                    reply_to_peer_id: None,
+                    reply_from: None,
+                    reply_media: None,
+                    reply_to_top_id: message.topic.filter(|_| message.reply_to.is_some()),
+                    quote_text: None,
+                    quote_entities: None,
+                    quote_offset: None,
+                    todo_item_id: None,
+                    poll_option: None,
+                    quote_rich: None,
+                }
+                .into()
+            })
         });
         let mut raw = message_from_short(
             ShortFields {
