@@ -4,7 +4,11 @@
 
 use std::path::Path;
 
-use super::bots::CallbackAnswer;
+use tg_tl::enums;
+
+use super::ai_tools::Formatted;
+use super::bots::{CallbackAnswer, InlineResult};
+use super::message_tools::MessageViews;
 use super::messages::InputMessage;
 use super::polls::{PollResults, Reaction};
 use super::{Client, Message};
@@ -21,6 +25,22 @@ impl Message {
     pub async fn reply(&self, client: &Client, message: impl Into<InputMessage>) -> Result<Message, Error> {
         let chat = self.chat_or_error()?;
         client.send_message(chat, message.into().reply_to(self.id())).await
+    }
+
+    /// Sends a message in the message's chat, not as a reply: Kurigram's
+    /// `answer`.
+    pub async fn answer(&self, client: &Client, message: impl Into<InputMessage>) -> Result<Message, Error> {
+        client.send_message(self.chat_or_error()?, message).await
+    }
+
+    /// Sends an inline bot's result in the message's chat.
+    pub async fn answer_inline_result(&self, client: &Client, result: &InlineResult) -> Result<Message, Error> {
+        client.send_inline_result(self.chat_or_error()?, result).await
+    }
+
+    /// Shows an action, such as typing, in the message's chat.
+    pub async fn send_action(&self, client: &Client, action: enums::SendMessageAction) -> Result<(), Error> {
+        client.send_chat_action(self.chat_or_error()?, action).await
     }
 
     /// Sends a text in reply to this message.
@@ -87,6 +107,35 @@ impl Message {
     /// Votes in the message's poll. See [`Client::vote`].
     pub async fn vote(&self, client: &Client, answers: &[usize]) -> Result<PollResults, Error> {
         client.vote(self, answers).await
+    }
+
+    /// Takes this account's vote in the message's poll back.
+    pub async fn retract_vote(&self, client: &Client) -> Result<PollResults, Error> {
+        client.vote(self, &[]).await
+    }
+
+    /// Counts a view of the message, as an app does when it is shown, and
+    /// returns its views, forwards and replies.
+    pub async fn view(&self, client: &Client) -> Result<Option<MessageViews>, Error> {
+        let mut views = client.message_views(self.chat_or_error()?, &[self.id()], true).await?;
+        Ok((!views.is_empty()).then(|| views.swap_remove(0)))
+    }
+
+    /// Sums the message up, in `to_lang` or its own language.
+    pub async fn summarize(&self, client: &Client, to_lang: Option<&str>) -> Result<Formatted, Error> {
+        client
+            .summarize_message(self.chat_or_error()?, self.id(), to_lang, None)
+            .await
+    }
+
+    /// Accepts the offer to buy a gift that this service message carries.
+    pub async fn accept_gift_offer(&self, client: &Client) -> Result<enums::Updates, Error> {
+        client.accept_gift_offer(self.id()).await
+    }
+
+    /// Declines the offer to buy a gift that this service message carries.
+    pub async fn decline_gift_offer(&self, client: &Client) -> Result<enums::Updates, Error> {
+        client.decline_gift_offer(self.id()).await
     }
 
     /// Presses the button with callback data at this row and column under

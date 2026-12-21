@@ -426,6 +426,46 @@ async fn dc() -> FakeDc {
                     offset: offset.max(0),
                 },
             ))
+        } else if call.is::<functions::messages::SendMessage>() {
+            let request = functions::messages::SendMessage::from_bytes(query).unwrap();
+            updates(vec![
+                types::UpdateMessageID {
+                    id: 42,
+                    random_id: request.random_id,
+                }
+                .into(),
+                new_message(fake_message(
+                    42,
+                    PeerId::User(ADA).to_peer(),
+                    1_700_000_000,
+                    &request.message,
+                )),
+            ])
+        } else if call.is::<functions::messages::SetTyping>() {
+            result(true)
+        } else if call.is::<functions::messages::GetMessagesViews>() {
+            let request = functions::messages::GetMessagesViews::from_bytes(query).unwrap();
+            let views = request
+                .id
+                .iter()
+                .map(|id| {
+                    types::MessageViews {
+                        views: Some(*id * 10),
+                        forwards: Some(1),
+                        replies: None,
+                    }
+                    .into()
+                })
+                .collect();
+            result(enums::messages::MessageViews::from(types::messages::MessageViews {
+                views,
+                chats: Vec::new(),
+                users: Vec::new(),
+            }))
+        } else if call.is::<functions::messages::SummarizeText>() {
+            result(text("In short: fruit"))
+        } else if call.is::<functions::payments::ResolveStarGiftOffer>() {
+            updates(Vec::new())
         } else if call.is::<functions::messages::GetInlineBotResults>() {
             result(bot_results())
         } else if call.is::<functions::messages::SendInlineBotResult>() {
@@ -536,6 +576,9 @@ async fn polls_are_sent_voted_in_and_closed() {
         .collect();
     assert_eq!(votes, [(2, false), (2, true)]);
     assert!(client.vote(&message, &[2]).await.is_err(), "the poll has two answers");
+
+    message.retract_vote(&client).await.unwrap();
+    assert!(requests::<functions::messages::SendVote>(&dc)[1].options.is_empty());
 
     let now = client.poll_results(PeerId::User(ADA), 40).await.unwrap();
     assert_eq!(now.total_voters, Some(11));
@@ -691,6 +734,12 @@ async fn inline_results_and_buttons_from_a_user() {
     assert_eq!((sent.id(), sent.text()), (41, "Bananas"));
     let request = &requests::<functions::messages::SendInlineBotResult>(&dc)[0];
     assert_eq!((request.query_id, request.id.as_str()), (555, "b"));
+
+    let again = sent.answer_inline_result(&client, &answer.results[0]).await.unwrap();
+    assert_eq!(again.id(), 41);
+    let request = &requests::<functions::messages::SendInlineBotResult>(&dc)[1];
+    assert_eq!(request.id, "a");
+    assert_eq!(request.peer, client.input_peer(chat).await.unwrap());
 
     let answer = client.press_button(chat, 41, b"yes").await.unwrap();
     assert_eq!(
@@ -919,4 +968,46 @@ async fn long_requests_reach_the_server_packed() {
         .unwrap();
     assert_eq!(dc.packed(), 1);
     assert_eq!(requests::<functions::bots::SetBotCommands>(&dc)[0].commands.len(), 50);
+}
+
+#[tokio::test]
+async fn a_message_answers_counts_views_and_sums_up() {
+    let dc = dc().await;
+    let client = client(&dc).await;
+    let chat = PeerId::User(ADA);
+    let message = tg_client::Message::from(fake_message(7, chat.to_peer(), 1_700_000_000, "Hi"));
+
+    let answer = message.answer(&client, "Hello").await.unwrap();
+    assert_eq!((answer.id(), answer.text()), (42, "Hello"));
+    let sent = &requests::<functions::messages::SendMessage>(&dc)[0];
+    assert_eq!(sent.reply_to, None);
+    assert_eq!(sent.peer, client.input_peer(chat).await.unwrap());
+
+    message
+        .send_action(&client, enums::SendMessageAction::SendMessageTypingAction)
+        .await
+        .unwrap();
+    let typing = &requests::<functions::messages::SetTyping>(&dc)[0];
+    assert_eq!(typing.action, enums::SendMessageAction::SendMessageTypingAction);
+
+    let views = message.view(&client).await.unwrap().unwrap();
+    assert_eq!((views.views, views.forwards), (Some(70), Some(1)));
+    let asked = &requests::<functions::messages::GetMessagesViews>(&dc)[0];
+    assert_eq!((asked.id.as_slice(), asked.increment), (&[7][..], true));
+
+    let summary = message.summarize(&client, Some("de")).await.unwrap();
+    assert_eq!(summary.0, "In short: fruit");
+    let asked = &requests::<functions::messages::SummarizeText>(&dc)[0];
+    assert_eq!(
+        (asked.id, asked.to_lang.as_deref(), asked.tone.as_deref()),
+        (7, Some("de"), None)
+    );
+
+    message.accept_gift_offer(&client).await.unwrap();
+    message.decline_gift_offer(&client).await.unwrap();
+    let resolved: Vec<(i32, bool)> = requests::<functions::payments::ResolveStarGiftOffer>(&dc)
+        .iter()
+        .map(|request| (request.offer_msg_id, request.decline))
+        .collect();
+    assert_eq!(resolved, [(7, false), (7, true)]);
 }
