@@ -593,3 +593,84 @@ async fn patterns_search_texts_data_and_queries() {
     assert!(gifs.check(&inline("gif cats"), &ctx));
     assert!(!gifs.check(&inline("cats gif "), &ctx));
 }
+
+fn rights() -> enums::ChatAdminRights {
+    let mut bytes = Vec::new();
+    0x5fb224d5u32.serialize(&mut bytes);
+    1u32.serialize(&mut bytes);
+    enums::ChatAdminRights::from_bytes(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn admin_creator_and_forum_come_from_the_chats_seen() {
+    let channel = |id: i64, edit: fn(&mut types::Channel)| {
+        let mut chat = fake_channel(id, 1, "C", "", true);
+        if let enums::Chat::Channel(channel) = &mut chat {
+            edit(channel);
+        }
+        chat
+    };
+    let mut group = fake_group(77, "G", 3);
+    if let enums::Chat::Chat(group) = &mut group {
+        group.creator = true;
+    }
+    let chats = vec![
+        channel(401, |c| c.admin_rights = Some(rights())),
+        channel(402, |c| c.forum = true),
+        channel(403, |c| c.admin_rights = Some(rights())),
+        group,
+        // Left, or banned: no longer an admin.
+        types::ChannelForbidden {
+            broadcast: false,
+            megagroup: true,
+            monoforum: false,
+            id: 403,
+            access_hash: 1,
+            title: "C".into(),
+            until_date: None,
+        }
+        .into(),
+        // A copy in part says nothing of rights: what was known stays.
+        channel(401, |c| c.min = true),
+    ];
+    let dc = FakeDc::start(2, move |call| {
+        if call.is::<tg_tl::functions::messages::GetChats>() {
+            let answer: enums::messages::Chats = types::messages::Chats { chats: chats.clone() }.into();
+            vec![Action::Result(answer.to_bytes())]
+        } else {
+            vec![Action::Result(nearest_dc(2))]
+        }
+    })
+    .await;
+    let client = Client::connect(config(&[(2, &dc)]), session(2, &[2])).await.unwrap();
+    let ctx = Context {
+        client: client.clone(),
+        me: Arc::new(Me {
+            id: ME,
+            username: None,
+            bot: false,
+        }),
+    };
+    assert_eq!(client.chat_flags(PeerId::Channel(401)), None);
+    client
+        .invoke(&tg_tl::functions::messages::GetChats { id: vec![] })
+        .await
+        .unwrap();
+
+    let all = [
+        ("admin", filters::admin()),
+        ("creator", filters::creator()),
+        ("forum", filters::forum()),
+    ];
+    let in_chat = |peer: enums::Peer| message(peer, "", |m| m.from_id = Some(user_peer(5)));
+    assert_eq!(passing(&ctx, &all, &in_chat(channel_peer(401))), ["admin"]);
+    assert_eq!(passing(&ctx, &all, &in_chat(channel_peer(402))), ["forum"]);
+    assert!(passing(&ctx, &all, &in_chat(channel_peer(403))).is_empty());
+    assert_eq!(
+        passing(&ctx, &all, &in_chat(types::PeerChat { chat_id: 77 }.into())),
+        ["admin", "creator"]
+    );
+    // Never seen.
+    assert!(passing(&ctx, &all, &in_chat(channel_peer(404))).is_empty());
+    assert!(passing(&ctx, &all, &in_chat(user_peer(5))).is_empty());
+}

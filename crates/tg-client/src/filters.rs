@@ -499,6 +499,32 @@ pub fn linked_channel() -> Filter<Message> {
     })
 }
 
+fn chat_flag(test: impl Fn(crate::ChatFlags) -> bool + Send + Sync + 'static) -> Filter<Message> {
+    Filter::new(move |message: &Message, ctx| {
+        message
+            .chat()
+            .and_then(|chat| ctx.client.chat_flags(chat))
+            .is_some_and(&test)
+    })
+}
+
+/// In a group or channel that this account made or is an admin of, as the
+/// last copy of the chat that the client saw says. The updates that bring
+/// a chat's messages bring a copy of it.
+pub fn admin() -> Filter<Message> {
+    chat_flag(|flags| flags.admin)
+}
+
+/// In a group or channel that this account made.
+pub fn creator() -> Filter<Message> {
+    chat_flag(|flags| flags.creator)
+}
+
+/// In a supergroup whose messages go in topics.
+pub fn forum() -> Filter<Message> {
+    chat_flag(|flags| flags.forum)
+}
+
 /// In a channel's direct messages.
 pub fn direct() -> Filter<Message> {
     Filter::new(|message: &Message, _| {

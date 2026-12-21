@@ -181,6 +181,21 @@ pub struct PeerCache {
     phones: HashMap<String, PeerId>,
     /// Peers without a hash, by the channel and message they were last seen in.
     seen_in: HashMap<PeerId, (PeerId, i32)>,
+    /// What the last full copy of each group or channel said about it.
+    /// Not saved with the session.
+    chat_flags: HashMap<PeerId, ChatFlags>,
+}
+
+/// What a group's or channel's last full copy said: whether this account
+/// runs it and whether it is a forum.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChatFlags {
+    /// This account made it.
+    pub creator: bool,
+    /// This account is one of its admins, or made it.
+    pub admin: bool,
+    /// Its messages go in topics.
+    pub forum: bool,
 }
 
 fn digits(phone: &str) -> String {
@@ -417,8 +432,39 @@ impl PeerCache {
         });
     }
 
+    /// What the last full copy of a group or channel said about it.
+    pub fn chat_flags(&self, chat: PeerId) -> Option<ChatFlags> {
+        self.chat_flags.get(&chat).copied()
+    }
+
     /// Takes in a group or channel.
     pub fn add_chat(&mut self, chat: &enums::Chat) {
+        match chat {
+            enums::Chat::Chat(chat) => {
+                let flags = ChatFlags {
+                    creator: chat.creator,
+                    admin: chat.creator || chat.admin_rights.is_some(),
+                    forum: false,
+                };
+                self.chat_flags.insert(PeerId::Chat(chat.id), flags);
+            }
+            // A copy in part leaves out the rights.
+            enums::Chat::Channel(channel) if !channel.min => {
+                let flags = ChatFlags {
+                    creator: channel.creator,
+                    admin: channel.creator || channel.admin_rights.is_some(),
+                    forum: channel.forum,
+                };
+                self.chat_flags.insert(PeerId::Channel(channel.id), flags);
+            }
+            enums::Chat::Forbidden(chat) => {
+                self.chat_flags.remove(&PeerId::Chat(chat.id));
+            }
+            enums::Chat::ChannelForbidden(channel) => {
+                self.chat_flags.remove(&PeerId::Channel(channel.id));
+            }
+            _ => {}
+        }
         let peer = match chat {
             // Communities group other chats and are not peers that messages
             // go to. Nothing names them by `InputPeer`.

@@ -181,7 +181,7 @@ pub use story_tools::StoryViews;
 pub use topics::{Topic, TopicEdit, TopicIter};
 
 use crate::connection::{create_auth_key, Connector};
-use crate::peers::{CachedPeer, PeerCache, PeerId};
+use crate::peers::{CachedPeer, ChatFlags, PeerCache, PeerId};
 use crate::sender::{self, ConnectionEvent, Keying, RawUpdate, SenderHandle, TempKeys};
 use crate::storage::Storage;
 use crate::updates::{Action, MessageBox, Update, UpdateState};
@@ -804,6 +804,13 @@ impl Client {
     /// What the peer cache holds about a peer.
     pub fn cached_peer(&self, id: PeerId) -> Option<CachedPeer> {
         self.peers().get(id).cloned()
+    }
+
+    /// What the last full copy of a group or channel that this client saw
+    /// said about it: whether this account made it or is an admin, and
+    /// whether it is a forum. Kept only while the client runs.
+    pub fn chat_flags(&self, chat: PeerId) -> Option<ChatFlags> {
+        self.peers().chat_flags(chat)
     }
 
     /// A peer as requests name it, from the peer cache. The signed-in
