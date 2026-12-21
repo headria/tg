@@ -66,6 +66,7 @@ pub async fn idle() {
     }
 }
 
+pub use client::call_emoji;
 pub use client::ServerSalt;
 pub use client::{file_key_of, media_of, SecretChats, SecretEvent, SecretFile};
 pub use client::{login_token_of, AppUpdate, Country, DeepLinkInfo, LangPack, LangString, NearestDc, UserNote};
@@ -124,7 +125,7 @@ pub use client::{
 };
 pub use client::{
     CallDonor, CallKey, CallProtocol, CallRef, HangUp, IncomingCall, JoinCall, NewConference, OutgoingCall,
-    StreamChannel,
+    StreamChannel, StreamChunk, StreamPart,
 };
 pub use client::{
     CommunityLink, ContactToken, InactiveChat, LinkRequest, LinkRequests, MemberChats, MessageLink, Nearby,

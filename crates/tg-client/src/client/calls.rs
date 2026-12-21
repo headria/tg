@@ -151,6 +151,14 @@ pub struct CallKey {
     pub custom_parameters: Option<String>,
 }
 
+impl CallKey {
+    /// The four emoji that both apps show for the key, to read out and
+    /// compare: the same on both sides unless someone is in between.
+    pub fn emoji(&self) -> [&'static str; 4] {
+        super::call_emoji::key_emoji(&self.key_hash)
+    }
+}
+
 impl std::fmt::Debug for CallKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Without the key.

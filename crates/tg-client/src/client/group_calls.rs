@@ -63,6 +63,9 @@ pub struct GroupCall {
     pub listeners_hidden: bool,
     pub invite_link: Option<String>,
     pub version: i32,
+    /// The data centre that serves its live stream, for
+    /// [`Client::stream_chunk`].
+    pub stream_dc_id: Option<i32>,
 }
 
 impl GroupCall {
@@ -90,6 +93,7 @@ impl GroupCall {
                 listeners_hidden: call.listeners_hidden,
                 invite_link: call.invite_link.clone(),
                 version: call.version,
+                stream_dc_id: call.stream_dc_id,
             },
         }
     }

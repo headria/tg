@@ -338,6 +338,9 @@ async fn calling() {
     assert_eq!(key.fingerprint, key_fingerprint(&theirs.key));
     assert_eq!(confirm.key_fingerprint, key.fingerprint);
     assert_eq!(key.key_hash, sha256(&[&theirs.key, &confirm.g_a]));
+    // The other side shows the same emoji, from the hash it works out.
+    let their_hash = sha256(&[&theirs.key, &confirm.g_a]);
+    assert_eq!(key.emoji(), tg_client::call_emoji::key_emoji(&their_hash));
     assert_eq!(
         (key.call, key.outgoing, key.p2p_allowed, key.video),
         (CALL, true, true, true)

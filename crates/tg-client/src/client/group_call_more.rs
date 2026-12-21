@@ -33,6 +33,31 @@ pub struct StreamChannel {
     pub last_timestamp_ms: i64,
 }
 
+/// What part of a live stream to fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamPart {
+    /// The sound of everyone, mixed.
+    Audio,
+    /// A video channel, from [`Client::stream_channels_in`], in a quality:
+    /// 0 for a thumbnail, 1 for medium and 2 for full.
+    Video { channel: i32, quality: i32 },
+}
+
+/// What a live stream's server gave for a chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamChunk {
+    /// The chunk, as the stream's media library reads it.
+    Ready(Vec<u8>),
+    /// Not streamed yet: ask again a little later, nearer the live edge.
+    NotYet,
+    /// The call must be joined before its stream can be fetched.
+    JoinFirst,
+}
+
+/// The most bytes that a chunk of sound, and of video, may have.
+const AUDIO_CHUNK: i32 = 128 * 1024;
+const VIDEO_CHUNK: i32 = 512 * 1024;
+
 /// Who sent Stars to a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallDonor {
@@ -161,21 +186,73 @@ impl Client {
         Ok(())
     }
 
-    /// A live stream's channels, to fetch its parts from.
+    /// A live stream's channels, asked of this account's own data centre;
+    /// [`stream_channels_in`](Self::stream_channels_in) asks the one that
+    /// serves the stream, as the apps do.
     pub async fn stream_channels(&self, call: GroupCallRef) -> Result<Vec<StreamChannel>, Error> {
         let request = functions::phone::GetGroupCallStreamChannels { call: call.to_raw() };
         let enums::phone::GroupCallStreamChannels::GroupCallStreamChannels(answer) = self.invoke(&request).await?;
-        Ok(answer
-            .channels
-            .into_iter()
-            .map(
-                |enums::GroupCallStreamChannel::GroupCallStreamChannel(channel)| StreamChannel {
-                    channel: channel.channel,
-                    scale: channel.scale,
-                    last_timestamp_ms: channel.last_timestamp_ms,
-                },
-            )
-            .collect())
+        Ok(answer.channels.into_iter().map(stream_channel).collect())
+    }
+
+    /// A live stream's channels, from the data centre that serves it
+    /// ([`GroupCall::stream_dc_id`]).
+    pub async fn stream_channels_in(&self, call: GroupCallRef, stream_dc: i32) -> Result<Vec<StreamChannel>, Error> {
+        let request = functions::phone::GetGroupCallStreamChannels { call: call.to_raw() };
+        let enums::phone::GroupCallStreamChannels::GroupCallStreamChannels(answer) =
+            self.invoke_in_dc(stream_dc, &request).await?;
+        Ok(answer.channels.into_iter().map(stream_channel).collect())
+    }
+
+    /// Where a live stream is now, in milliseconds: the last chunk's time
+    /// on its main channel (1, at scale 0), or on its first; `None` before
+    /// anything was streamed.
+    pub async fn stream_live_edge(&self, call: GroupCallRef, stream_dc: i32) -> Result<Option<i64>, Error> {
+        let channels = self.stream_channels_in(call, stream_dc).await?;
+        let main = channels
+            .iter()
+            .find(|channel| channel.channel == 1 && channel.scale == 0)
+            .or(channels.first());
+        Ok(main.map(|channel| channel.last_timestamp_ms).filter(|time| *time >= 0))
+    }
+
+    /// A chunk of a live stream, from the data centre that serves it: the
+    /// one that starts at `time_ms` and lasts `1000 >> scale`
+    /// milliseconds. A chunk not streamed yet is [`StreamChunk::NotYet`]
+    /// (short flood waits are slept through first, as for any request).
+    pub async fn stream_chunk(
+        &self,
+        call: GroupCallRef,
+        stream_dc: i32,
+        time_ms: i64,
+        scale: i32,
+        part: StreamPart,
+    ) -> Result<StreamChunk, Error> {
+        let (video_channel, video_quality, limit) = match part {
+            StreamPart::Audio => (None, None, AUDIO_CHUNK),
+            StreamPart::Video { channel, quality } => (Some(channel), Some(quality), VIDEO_CHUNK),
+        };
+        let request = functions::upload::GetFile {
+            precise: false,
+            cdn_supported: false,
+            location: types::InputGroupCallStream {
+                call: call.to_raw(),
+                time_ms,
+                scale,
+                video_channel,
+                video_quality,
+            }
+            .into(),
+            offset: 0,
+            limit,
+        };
+        match self.invoke_in_dc(stream_dc, &request).await {
+            Ok(enums::upload::File::File(file)) => Ok(StreamChunk::Ready(file.bytes)),
+            Ok(enums::upload::File::CdnRedirect(_)) => Err(Error::Unexpected("a stream chunk on a CDN")),
+            Err(Error::Rpc(error)) if error.is("TIME_TOO_BIG") || error.is("FLOOD_WAIT") => Ok(StreamChunk::NotYet),
+            Err(Error::Rpc(error)) if error.is("GROUPCALL_JOIN_MISSING") => Ok(StreamChunk::JoinFirst),
+            Err(error) => Err(error),
+        }
     }
 
     /// The address and key to stream to a chat from an outside app over
@@ -383,5 +460,14 @@ impl Client {
                 _ => None,
             })
             .ok_or(Error::Unexpected("no blocks in the answer"))
+    }
+}
+
+fn stream_channel(channel: enums::GroupCallStreamChannel) -> StreamChannel {
+    let enums::GroupCallStreamChannel::GroupCallStreamChannel(channel) = channel;
+    StreamChannel {
+        channel: channel.channel,
+        scale: channel.scale,
+        last_timestamp_ms: channel.last_timestamp_ms,
     }
 }
