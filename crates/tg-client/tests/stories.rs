@@ -793,4 +793,49 @@ async fn a_story_does_things_itself() {
     story.edit(&client, StoryEdit::default()).await.unwrap();
     let edit = &requests::<functions::stories::EditStory>(&dc)[0];
     assert_eq!((edit.id, &edit.peer), (4, &ada_peer));
+
+    // Copied: posted again as this account's own, with its photo and caption.
+    assert!(story.copy(&client, me).await.is_err(), "the fake story has no photo");
+    let mut with_photo = story.clone();
+    with_photo.media = Some(
+        types::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo: Some(
+                types::Photo {
+                    has_stickers: false,
+                    id: 77,
+                    access_hash: 78,
+                    file_reference: vec![1, 2],
+                    date: 0,
+                    sizes: Vec::new(),
+                    video_sizes: None,
+                    dc_id: 2,
+                }
+                .into(),
+            ),
+            ttl_seconds: None,
+            video: None,
+        }
+        .into(),
+    );
+    let copied = with_photo.copy(&client, me).await.unwrap();
+    assert_eq!(copied.id, 9);
+    let sent = requests::<functions::stories::SendStory>(&dc).pop().unwrap();
+    let enums::InputMedia::Photo(photo) = &sent.media else {
+        panic!("a photo")
+    };
+    assert_eq!(
+        photo.id,
+        types::InputPhoto {
+            id: 77,
+            access_hash: 78,
+            file_reference: vec![1, 2]
+        }
+        .into()
+    );
+    assert_eq!(
+        (sent.caption.as_deref(), sent.peer.clone()),
+        (Some("cap"), client.input_peer(me).await.unwrap())
+    );
 }

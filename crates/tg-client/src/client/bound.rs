@@ -201,6 +201,27 @@ impl super::Story {
         client.edit_story(self.chat, self.id, edit).await
     }
 
+    /// The story as a new one to post: its media, caption and entities,
+    /// seen by everyone unless changed. `None` for a story whose media
+    /// didn't come.
+    pub fn to_new_story(&self) -> Option<super::NewStory> {
+        let media = super::messages::input_media(self.media.as_ref()?)?;
+        let mut story = super::NewStory::media(media);
+        story.caption = self.caption.clone();
+        story.entities = self.entities.clone();
+        Some(story)
+    }
+
+    /// Posts the story again as a new one of `to`'s, this account's or a
+    /// channel's, as Kurigram's `copy`; [`to_new_story`](Self::to_new_story)
+    /// to change it first.
+    pub async fn copy(&self, client: &Client, to: PeerId) -> Result<super::Story, Error> {
+        let story = self
+            .to_new_story()
+            .ok_or(Error::Unexpected("the story's media didn't come"))?;
+        client.send_story(to, story).await
+    }
+
     /// Deletes the story. Says whether it was deleted.
     pub async fn delete(&self, client: &Client) -> Result<bool, Error> {
         Ok(client.delete_stories(self.chat, &[self.id]).await?.contains(&self.id))
