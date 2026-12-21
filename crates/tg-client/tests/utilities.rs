@@ -257,11 +257,17 @@ async fn requests_on_other_data_centres_are_tried_again_too() {
 #[tokio::test]
 async fn connections_that_wont_open_are_tried_again_too() {
     // DC 2 listens, until it doesn't; DC 4 never does.
+    // A port that refuses connections: bound but never listening, held so
+    // that no other test's server takes it.
+    let refusing = |address: std::net::SocketAddr| {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(address).unwrap();
+        socket
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let held = refusing("127.0.0.1:0".parse().unwrap());
+    let closed = held.local_addr().unwrap();
     let mut config = tg_client::Config::new(API_ID, "hash");
     config.transport = tg_client::TransportKind::Intermediate;
     config.dc_addresses = [(2, listener.local_addr().unwrap()), (4, closed)].into();
@@ -269,7 +275,9 @@ async fn connections_that_wont_open_are_tried_again_too() {
     config.retry_delay = Duration::from_millis(100);
     let client = Client::connect(config, session(2, &[2, 4])).await.unwrap();
     client.disconnect().await;
+    let address = listener.local_addr().unwrap();
     drop(listener);
+    let _held_too = refusing(address);
 
     for dc_id in [2, 4] {
         let started = std::time::Instant::now();

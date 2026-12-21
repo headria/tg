@@ -371,3 +371,24 @@ fn hashtags_cashtags_and_mentions_go_by_their_text() {
     // The text alone, without an entity, isn't a hashtag.
     assert!(!filters::hashtag(&["news"]).check(&message(json!({"text": "#news"})), &ctx));
 }
+
+#[test]
+fn game_and_inline_presses_are_told_apart() {
+    use tg_botapi::types::CallbackQuery;
+    let ctx = context();
+    let press = |extra: Value| -> CallbackQuery {
+        let mut value = json!({"id": "q", "from": user(5, "Ada"), "chat_instance": "c"});
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        serde_json::from_value(value).unwrap()
+    };
+    let game = press(json!({"game_short_name": "snake", "inline_message_id": "AAA"}));
+    let plain = press(json!({"data": "x"}));
+    assert!(filters::game_query(&[]).check(&game, &ctx));
+    assert!(filters::game_query(&["tetris", "snake"]).check(&game, &ctx));
+    assert!(!filters::game_query(&["tetris"]).check(&game, &ctx));
+    assert!(!filters::game_query(&[]).check(&plain, &ctx));
+    assert!(filters::inline_message().check(&game, &ctx));
+    assert!(!filters::inline_message().check(&plain, &ctx));
+}

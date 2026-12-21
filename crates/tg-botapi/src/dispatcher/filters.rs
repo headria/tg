@@ -385,6 +385,24 @@ pub fn demoted() -> Filter<ChatMemberUpdated> {
     member_change(MemberStatus::Admin, MemberStatus::Regular)
 }
 
+/// Presses of a game's button, for any of these games by short name,
+/// as Telegraf's `gameQuery`. An empty list takes every game.
+pub fn game_query(games: &[&str]) -> Filter<CallbackQuery> {
+    let games: Vec<String> = games.iter().map(|game| (*game).to_owned()).collect();
+    Filter::new(move |query: &CallbackQuery, _| {
+        query
+            .game_short_name
+            .as_ref()
+            .is_some_and(|name| games.is_empty() || games.contains(name))
+    })
+}
+
+/// Presses of buttons under messages sent inline through the bot, which
+/// name the message by `inline_message_id` rather than by chat.
+pub fn inline_message() -> Filter<CallbackQuery> {
+    Filter::new(|query: &CallbackQuery, _| query.inline_message_id.is_some())
+}
+
 /// Inline queries that start with this.
 pub fn query_prefix(prefix: &str) -> Filter<InlineQuery> {
     let prefix = prefix.to_owned();

@@ -92,10 +92,11 @@ async fn server_errors_are_tried_again_and_others_are_not() {
 
 #[tokio::test]
 async fn a_server_that_cannot_be_reached_is_tried_again() {
-    // A port that nothing listens on.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    // A port that nothing listens on: bound but never listening, held so
+    // that no other test's server takes it.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = held.local_addr().unwrap();
     let url = format!("http://{address}");
     let start = Instant::now();
     let bot = Bot::builder(TOKEN)
