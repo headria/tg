@@ -187,3 +187,46 @@ impl ChatMember {
         }
     }
 }
+
+/// What a member is, or a group of what members can be, for
+/// [`filters::member_change`](crate::dispatcher::filters::member_change),
+/// as grammY's `chatMemberFilter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberStatus {
+    /// In the chat: the owner, an admin, a member, or restricted but
+    /// still a member.
+    In,
+    /// Not in it: left, banned, or restricted and not a member.
+    Out,
+    /// In it and not restricted: the owner, an admin or a member.
+    Free,
+    /// The owner or an admin.
+    Admin,
+    /// A member, restricted or not, who is no admin.
+    Regular,
+    Owner,
+    Administrator,
+    Member,
+    Restricted,
+    Left,
+    Banned,
+}
+
+impl MemberStatus {
+    pub fn matches(self, member: &ChatMember) -> bool {
+        use ChatMember as M;
+        match self {
+            Self::In => member.is_present(),
+            Self::Out => !member.is_present() && !matches!(member, M::Unknown(_)),
+            Self::Free => matches!(member, M::Owner(_) | M::Administrator(_) | M::Member(_)),
+            Self::Admin => matches!(member, M::Owner(_) | M::Administrator(_)),
+            Self::Regular => matches!(member, M::Member(_) | M::Restricted(_)),
+            Self::Owner => matches!(member, M::Owner(_)),
+            Self::Administrator => matches!(member, M::Administrator(_)),
+            Self::Member => matches!(member, M::Member(_)),
+            Self::Restricted => matches!(member, M::Restricted(_)),
+            Self::Left => matches!(member, M::Left(_)),
+            Self::Banned => matches!(member, M::Banned(_)),
+        }
+    }
+}

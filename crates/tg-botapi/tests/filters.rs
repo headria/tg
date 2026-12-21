@@ -268,3 +268,73 @@ fn reactions_say_what_was_added_removed_and_kept() {
     assert!(!filters::reaction_removed(&[]).check(&only_custom, &ctx));
     assert_eq!(only_custom.reactions().added.len(), 1);
 }
+
+#[test]
+fn membership_changes_go_by_status() {
+    use tg_botapi::members::MemberStatus;
+    use tg_botapi::types::ChatMemberUpdated;
+    let ctx = context();
+    let member = |status: &str, extra: Value| -> Value {
+        let mut value = json!({"status": status, "user": user(7, "Bo")});
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value
+    };
+    let rights = json!({
+        "can_be_edited": false, "is_anonymous": false, "can_manage_chat": true, "can_delete_messages": true,
+        "can_manage_video_chats": true, "can_restrict_members": true, "can_promote_members": false,
+        "can_change_info": true, "can_invite_users": true, "can_post_stories": false, "can_edit_stories": false,
+        "can_delete_stories": false,
+    });
+    let restricted = |is_member: bool| {
+        member(
+            "restricted",
+            json!({"is_member": is_member, "can_send_messages": false, "can_send_audios": false,
+                "can_send_documents": false, "can_send_photos": false, "can_send_videos": false,
+                "can_send_video_notes": false, "can_send_voice_notes": false, "can_send_polls": false,
+                "can_send_other_messages": false, "can_add_web_page_previews": false, "can_change_info": false,
+                "can_invite_users": false, "can_pin_messages": false, "can_manage_topics": false, "until_date": 0}),
+        )
+    };
+    let change = |old: Value, new: Value| -> ChatMemberUpdated {
+        serde_json::from_value(json!({
+            "chat": {"id": -9, "type": "supergroup", "title": "Chat"}, "from": user(5, "Ada"), "date": 0,
+            "old_chat_member": old, "new_chat_member": new,
+        }))
+        .unwrap()
+    };
+    let left = member("left", json!({}));
+    let plain = member("member", json!({}));
+    let admin = member("administrator", rights);
+    let banned = member("kicked", json!({"until_date": 0}));
+
+    let joined = change(left.clone(), plain.clone());
+    assert!(filters::joined().check(&joined, &ctx));
+    assert!(!filters::left().check(&joined, &ctx));
+    // Restricted but a member is in; restricted and not one is out.
+    assert!(filters::joined().check(&change(restricted(false), restricted(true)), &ctx));
+    assert!(filters::left().check(&change(restricted(true), restricted(false)), &ctx));
+    assert!(filters::left().check(&change(plain.clone(), banned.clone()), &ctx));
+    assert!(!filters::joined().check(&change(banned.clone(), left.clone()), &ctx));
+
+    let promoted = change(plain.clone(), admin.clone());
+    assert!(filters::promoted().check(&promoted, &ctx));
+    assert!(!filters::demoted().check(&promoted, &ctx));
+    assert!(filters::demoted().check(&change(admin.clone(), restricted(true)), &ctx));
+    assert!(!filters::promoted().check(&change(left.clone(), admin.clone()), &ctx));
+    assert!(!filters::joined().check(&promoted, &ctx));
+
+    let free = filters::member_change(MemberStatus::Restricted, MemberStatus::Free);
+    assert!(free.check(&change(restricted(true), plain.clone()), &ctx));
+    assert!(!free.check(&change(restricted(true), restricted(true)), &ctx));
+    let unbanned = filters::member_change(MemberStatus::Banned, MemberStatus::Left);
+    assert!(unbanned.check(&change(banned, left), &ctx));
+    // A kind of member this version doesn't know is neither in nor out.
+    let unknown = change(json!({"status": "someday", "user": user(7, "Bo")}), plain);
+    assert!(!filters::joined().check(&unknown, &ctx));
+    assert!(!MemberStatus::Out.matches(&unknown.old_chat_member));
+    assert!(MemberStatus::Member.matches(&unknown.new_chat_member));
+    assert!(MemberStatus::Owner
+        .matches(&serde_json::from_value(member("creator", json!({"is_anonymous": false}))).unwrap()));
+}

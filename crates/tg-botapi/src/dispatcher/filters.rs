@@ -12,6 +12,7 @@ use std::ops::{BitAnd, BitOr, Not};
 use std::sync::{Arc, Mutex};
 
 use super::Context;
+use crate::members::MemberStatus;
 use crate::session::Sent;
 use crate::throttle::{Limit, Windows};
 use crate::types::*;
@@ -354,6 +355,34 @@ pub fn reaction_removed(emoji: &[&str]) -> Filter<MessageReactionUpdated> {
             .iter()
             .any(|removed| emoji.is_empty() || emoji.iter().any(|emoji| emoji == removed))
     })
+}
+
+/// Membership changes from one status to another, as grammY's
+/// `chatMemberFilter`: for `on_chat_member` and `on_my_chat_member`.
+pub fn member_change(from: MemberStatus, to: MemberStatus) -> Filter<ChatMemberUpdated> {
+    Filter::new(move |update: &ChatMemberUpdated, _| {
+        from.matches(&update.old_chat_member) && to.matches(&update.new_chat_member)
+    })
+}
+
+/// Users coming into the chat, however they came.
+pub fn joined() -> Filter<ChatMemberUpdated> {
+    member_change(MemberStatus::Out, MemberStatus::In)
+}
+
+/// Users leaving the chat, or put out of it.
+pub fn left() -> Filter<ChatMemberUpdated> {
+    member_change(MemberStatus::In, MemberStatus::Out)
+}
+
+/// Members made admins.
+pub fn promoted() -> Filter<ChatMemberUpdated> {
+    member_change(MemberStatus::Regular, MemberStatus::Admin)
+}
+
+/// Admins made members again.
+pub fn demoted() -> Filter<ChatMemberUpdated> {
+    member_change(MemberStatus::Admin, MemberStatus::Regular)
 }
 
 /// Inline queries that start with this.
