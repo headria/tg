@@ -497,3 +497,88 @@ impl crate::peers::CachedPeer {
         client.unmute_chat(self.id).await
     }
 }
+
+/// Kurigram's bound methods on gifts: those sold for Stars, and unique
+/// ones, which can also be worn, bought on resale and offered for.
+impl super::Gift {
+    fn unique_or_error(&self) -> Result<&super::UniqueGift, Error> {
+        self.unique
+            .as_ref()
+            .ok_or(Error::Unexpected("only a unique gift can do that"))
+    }
+
+    /// Buys the gift for a user or channel with this account's Stars.
+    pub async fn send(
+        &self,
+        client: &Client,
+        to: PeerId,
+        options: super::GiftOptions,
+    ) -> Result<enums::Updates, Error> {
+        client.send_gift(to, self.id, options).await
+    }
+
+    /// Buys a unique gift on resale, for this account or as a gift, in
+    /// Stars or with `ton` in TON.
+    pub async fn buy(&self, client: &Client, to: PeerId, ton: bool) -> Result<enums::Updates, Error> {
+        client.buy_resale_gift(&self.unique_or_error()?.slug, to, ton).await
+    }
+
+    /// Wears a unique gift as this account's emoji status, until `until` or
+    /// for good.
+    pub async fn wear(&self, client: &Client, until: Option<i32>) -> Result<(), Error> {
+        let unique = self.unique_or_error()?;
+        let status = super::EmojiStatus::Collectible {
+            collectible_id: self.id,
+            document_id: 0,
+            title: self.title.clone().unwrap_or_default(),
+            slug: unique.slug.clone(),
+            until,
+        };
+        client.set_emoji_status(Some(&status)).await
+    }
+
+    /// The auction it is sold at, and this account's bid, for a gift sold
+    /// at auction.
+    pub async fn auction_state(&self, client: &Client) -> Result<super::GiftAuction, Error> {
+        let slug = self
+            .auction_slug
+            .clone()
+            .ok_or(Error::Unexpected("the gift is not sold at auction"))?;
+        client.gift_auction(super::AuctionRef::Slug(slug), 0).await
+    }
+
+    /// Offers to buy a unique gift from its owner, for a price that stands
+    /// for `duration` seconds.
+    pub async fn send_purchase_offer(
+        &self,
+        client: &Client,
+        price: super::StarsAmount,
+        duration: i32,
+        paid_stars: Option<i64>,
+    ) -> Result<enums::Updates, Error> {
+        let unique = self.unique_or_error()?;
+        let owner = unique.owner.ok_or(Error::Unexpected("the gift's owner is hidden"))?;
+        client
+            .offer_to_buy_gift(owner, &unique.slug, price, duration, paid_stars)
+            .await
+    }
+}
+
+impl super::SavedGif {
+    /// Saves the GIF, as Kurigram's `add_to_gifs`, or takes it away.
+    pub async fn save(&self, client: &Client, save: bool) -> Result<(), Error> {
+        client.save_gif(self.input_document(), save).await
+    }
+}
+
+impl crate::dispatcher::CallbackQuery {
+    /// Answers with a notice that shows at the top of the chat.
+    pub async fn answer_text(&self, client: &Client, text: impl Into<String>) -> Result<(), Error> {
+        self.answer(client, CallbackAnswer::text(text)).await
+    }
+
+    /// Edits the text of the message whose button was pressed.
+    pub async fn edit_message_text(&self, client: &Client, text: impl Into<String>) -> Result<(), Error> {
+        self.edit_message(client, InputMessage::text(text)).await
+    }
+}

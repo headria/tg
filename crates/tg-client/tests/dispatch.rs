@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use tg_client::dispatcher::{Context, Dispatcher, Event, Me, StopPropagation};
-use tg_client::{filters, CachedPeer, CallbackAnswer, Client, Message, PeerId, PeerKind, Update};
+use tg_client::{filters, CachedPeer, Client, Message, PeerId, PeerKind, Update};
 use tg_tl::{enums, functions, types, Deserializable, Serializable};
 
 const ME: i64 = 1000;
@@ -183,7 +183,7 @@ fn dispatcher(log: &Log) -> Dispatcher {
             let log = l7.clone();
             async move {
                 record(&log, format!("vote:{}", &query.data_str().unwrap()[5..]));
-                query.answer(&ctx.client, CallbackAnswer::text("Counted")).await?;
+                query.answer_text(&ctx.client, "Counted").await?;
                 Ok(())
             }
         })

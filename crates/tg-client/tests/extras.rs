@@ -294,12 +294,13 @@ async fn gifs_effects_and_screenshots() {
 
     client.save_gif(first.input_document(), true).await.unwrap();
     client.save_gif(first.input_document(), false).await.unwrap();
+    first.save(&client, true).await.unwrap();
     assert_eq!(
         requests::<functions::messages::SaveGif>(&dc)
             .iter()
             .map(|request| request.unsave)
             .collect::<Vec<_>>(),
-        [false, true]
+        [false, true, false]
     );
 
     let effects = client.message_effects().await.unwrap();

@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use tg_client::{
-    AuctionBid, AuctionRef, AuctionRound, AuctionState, BidLevel, CachedPeer, Client, GiftOptions, GiftRef, PeerId,
-    PeerKind, StarsAmount,
+    AuctionBid, AuctionRef, AuctionRound, AuctionState, BidLevel, CachedPeer, Client, Gift, GiftOptions, GiftRef,
+    PeerId, PeerKind, StarsAmount,
 };
 use tg_tl::{enums, functions, types, Deserializable, Identifiable, RemoteCall, Serializable};
 
@@ -283,6 +283,8 @@ async fn fake() -> FakeDc {
                 chats: Vec::new(),
                 users: Vec::new(),
             }))
+        } else if call.is::<functions::account::UpdateEmojiStatus>() {
+            result(true)
         } else if call.is::<functions::payments::SendStarGiftOffer>()
             || call.is::<functions::payments::ResolveStarGiftOffer>()
             || call.is::<functions::payments::CraftStarGift>()
@@ -554,4 +556,67 @@ async fn gifts_are_offered_for_and_crafted() {
             types::InputSavedStarGiftSlug { slug: "cake-2".into() }.into()
         ]
     );
+}
+
+#[tokio::test]
+async fn a_gift_does_things_itself() {
+    let dc = fake().await;
+    let client = client(&dc).await;
+    let ada = PeerId::User(ADA);
+
+    let crown = Gift::from_raw(&auctioned(3));
+    crown.auction_state(&client).await.unwrap();
+    let asked = &requests::<functions::payments::GetStarGiftAuctionState>(&dc)[0];
+    assert_eq!(
+        (&asked.auction, asked.version),
+        (&types::InputStarGiftAuctionSlug { slug: "crown".into() }.into(), 0)
+    );
+    crown.send(&client, ada, GiftOptions::new()).await.unwrap();
+    let enums::InputInvoice::StarGift(sent) = &requests::<functions::payments::GetPaymentForm>(&dc)[0].invoice else {
+        panic!("a gift's invoice")
+    };
+    assert_eq!((sent.gift_id, &sent.peer), (3, &input_ada()));
+    let asked = dc.calls().len();
+    assert!(crown.buy(&client, ada, false).await.is_err());
+    assert!(crown.wear(&client, None).await.is_err());
+    assert!(crown
+        .send_purchase_offer(&client, StarsAmount::stars(1), 60, None)
+        .await
+        .is_err());
+    assert_eq!(dc.calls().len(), asked, "nothing is asked for a gift that isn't unique");
+
+    let mut cake = Gift::from_raw(&unique("cake-1"));
+    cake.unique.as_mut().unwrap().owner = Some(ada);
+    cake.buy(&client, ada, true).await.unwrap();
+    let enums::InputInvoice::StarGiftResale(bought) = &requests::<functions::payments::GetPaymentForm>(&dc)[1].invoice
+    else {
+        panic!("a resale invoice")
+    };
+    assert_eq!(
+        (bought.slug.as_str(), bought.ton, &bought.to_id),
+        ("cake-1", true, &input_ada())
+    );
+    cake.wear(&client, Some(99)).await.unwrap();
+    assert_eq!(
+        requests::<functions::account::UpdateEmojiStatus>(&dc)[0].emoji_status,
+        types::InputEmojiStatusCollectible {
+            collectible_id: 501,
+            until: Some(99)
+        }
+        .into()
+    );
+    cake.send_purchase_offer(&client, StarsAmount::stars(90), 600, None)
+        .await
+        .unwrap();
+    let offer = &requests::<functions::payments::SendStarGiftOffer>(&dc)[0];
+    assert_eq!(
+        (&offer.peer, offer.slug.as_str(), offer.duration),
+        (&input_ada(), "cake-1", 600)
+    );
+    assert!(cake.auction_state(&client).await.is_err());
+    cake.unique.as_mut().unwrap().owner = None;
+    assert!(cake
+        .send_purchase_offer(&client, StarsAmount::stars(90), 600, None)
+        .await
+        .is_err());
 }
