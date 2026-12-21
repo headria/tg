@@ -221,6 +221,7 @@ pub struct Dispatcher {
     conversations: Option<Conversations>,
     commands: Vec<BotCommand>,
     set_commands: bool,
+    command_groups: Vec<crate::commands::CommandGroup>,
 }
 
 impl Default for Dispatcher {
@@ -262,6 +263,7 @@ impl Dispatcher {
             conversations: None,
             commands: Vec::new(),
             set_commands: false,
+            command_groups: Vec::new(),
         }
     }
 
@@ -359,6 +361,7 @@ impl Dispatcher {
     fn take_route(&mut self, route: Dispatcher) -> Route {
         self.kinds.extend(route.kinds);
         self.commands.extend(route.commands);
+        self.command_groups.extend(route.command_groups);
         Arc::new((route.table, route.on_error))
     }
 
@@ -486,6 +489,16 @@ impl Dispatcher {
     /// [`on_error`](Self::on_error).
     pub fn set_commands(mut self) -> Self {
         self.set_commands = true;
+        self
+    }
+
+    /// Sets a [group of commands](crate::commands::CommandGroup)'s menus,
+    /// every scope and language of them, as the bot starts, after
+    /// [`set_commands`](Self::set_commands); an error goes to
+    /// [`on_error`](Self::on_error). Match its commands with
+    /// [`CommandGroup::filter`](crate::commands::CommandGroup::filter).
+    pub fn command_group(mut self, group: crate::commands::CommandGroup) -> Self {
+        self.command_groups.push(group);
         self
     }
 
@@ -653,6 +666,11 @@ impl Dispatcher {
         }
         if self.set_commands {
             if let Err(error) = ctx.bot.set_my_commands(self.commands.clone()).await {
+                (self.on_error)(Box::new(error));
+            }
+        }
+        for group in &self.command_groups {
+            if let Err(error) = group.set(&ctx.bot).await {
                 (self.on_error)(Box::new(error));
             }
         }

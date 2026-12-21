@@ -37,6 +37,7 @@
 //! Bot tokens never appear in errors or in debug output.
 
 mod bot;
+pub mod commands;
 pub mod conversation;
 mod defaults;
 pub mod dispatcher;
