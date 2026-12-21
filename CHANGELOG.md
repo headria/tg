@@ -28,4 +28,8 @@ The first release.
   (sessions, conversations, menus, scenes, commands, i18n, rate limits,
   throttling, hydration, files, formatting, chat actions, albums,
   callback data, stateless questions, streamed replies, Web App and Login Widget data checks and more).
+- `tg-mcp`: a Model Context Protocol server for a user account, for AI
+  assistants: chats, messages, search, chat details and contacts to read,
+  and sending, editing, deleting, forwarding and marking as read when
+  started with `--allow-write`.
 - Builds on Rust 1.82 and later.

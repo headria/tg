@@ -1420,6 +1420,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tg-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tg-client",
+ "tg-tl",
+ "tokio",
+]
+
+[[package]]
 name = "tg-mtproto"
 version = "0.1.0"
 dependencies = [
