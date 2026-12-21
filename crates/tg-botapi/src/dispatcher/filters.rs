@@ -488,6 +488,39 @@ pub fn entity(kind: &str) -> Filter<Message> {
     })
 }
 
+/// Messages with any of these hashtags, without the `#` and in any case,
+/// as Telegraf's `hashtag`.
+pub fn hashtag(tags: &[&str]) -> Filter<Message> {
+    tagged("hashtag", '#', tags)
+}
+
+/// Messages with any of these cashtags, such as `USD`, without the `$`
+/// and in any case.
+pub fn cashtag(tags: &[&str]) -> Filter<Message> {
+    tagged("cashtag", '$', tags)
+}
+
+/// Messages that mention any of these usernames, without the `@` and in
+/// any case, as Telegraf's `mention`.
+pub fn mention(usernames: &[&str]) -> Filter<Message> {
+    tagged("mention", '@', usernames)
+}
+
+fn tagged(kind: &'static str, sign: char, tags: &[&str]) -> Filter<Message> {
+    let tags: Vec<String> = tags
+        .iter()
+        .map(|tag| tag.trim_start_matches(sign).to_lowercase())
+        .collect();
+    message(move |m| {
+        m.entity_texts(kind).iter().any(|found| {
+            let found = found.trim_start_matches(sign).to_lowercase();
+            // A hashtag may name a chat too: #tag@chat.
+            let found = found.split('@').next().unwrap_or_default();
+            tags.iter().any(|tag| tag == found)
+        })
+    })
+}
+
 /// What [`regex()`] searches in an update. With the `regex` feature.
 #[cfg(feature = "regex")]
 pub trait Searchable {

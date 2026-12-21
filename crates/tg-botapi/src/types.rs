@@ -337,3 +337,23 @@ impl MessageReactionUpdated {
         change
     }
 }
+
+impl Message {
+    /// The text that the message's entities of a kind, such as
+    /// `"hashtag"` or `"url"`, cover, in its text or caption, as grammY's
+    /// `ctx.entities`.
+    pub fn entity_texts(&self, kind: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for (text, entities) in [(&self.text, &self.entities), (&self.caption, &self.caption_entities)] {
+            let Some(text) = text else { continue };
+            let units: Vec<u16> = text.encode_utf16().collect();
+            for entity in entities.iter().filter(|entity| entity.kind == kind) {
+                let start = usize::try_from(entity.offset).unwrap_or(usize::MAX).min(units.len());
+                let length = usize::try_from(entity.length).unwrap_or(0);
+                let end = start.saturating_add(length).min(units.len());
+                found.push(String::from_utf16_lossy(&units[start..end]));
+            }
+        }
+        found
+    }
+}

@@ -338,3 +338,36 @@ fn membership_changes_go_by_status() {
     assert!(MemberStatus::Owner
         .matches(&serde_json::from_value(member("creator", json!({"is_anonymous": false}))).unwrap()));
 }
+
+#[test]
+fn hashtags_cashtags_and_mentions_go_by_their_text() {
+    let ctx = context();
+    // "😀 " is three UTF-16 units: entities count in those.
+    let text = "😀 #News and $usd for @Some_One, #tag@chat";
+    let tagged = message(json!({"text": text, "entities": [
+        {"type": "hashtag", "offset": 3, "length": 5},
+        {"type": "cashtag", "offset": 13, "length": 4},
+        {"type": "mention", "offset": 22, "length": 9},
+        {"type": "hashtag", "offset": 33, "length": 9},
+    ]}));
+    assert_eq!(tagged.entity_texts("hashtag"), ["#News", "#tag@chat"]);
+    assert_eq!(tagged.entity_texts("mention"), ["@Some_One"]);
+    assert!(tagged.entity_texts("url").is_empty());
+    assert!(filters::hashtag(&["news"]).check(&tagged, &ctx));
+    assert!(filters::hashtag(&["#NEWS"]).check(&tagged, &ctx));
+    assert!(filters::hashtag(&["tag"]).check(&tagged, &ctx));
+    assert!(!filters::hashtag(&["new", "chat"]).check(&tagged, &ctx));
+    assert!(filters::cashtag(&["USD"]).check(&tagged, &ctx));
+    assert!(!filters::cashtag(&["eur"]).check(&tagged, &ctx));
+    assert!(filters::mention(&["some_one"]).check(&tagged, &ctx));
+    assert!(filters::mention(&["@x", "@SOME_ONE"]).check(&tagged, &ctx));
+    assert!(!filters::mention(&["some"]).check(&tagged, &ctx));
+
+    // In a caption, and with an entity that runs past the end.
+    let captioned =
+        message(json!({"caption": "#a", "caption_entities": [{"type": "hashtag", "offset": 0, "length": 9}]}));
+    assert_eq!(captioned.entity_texts("hashtag"), ["#a"]);
+    assert!(filters::hashtag(&["a"]).check(&captioned, &ctx));
+    // The text alone, without an entity, isn't a hashtag.
+    assert!(!filters::hashtag(&["news"]).check(&message(json!({"text": "#news"})), &ctx));
+}
