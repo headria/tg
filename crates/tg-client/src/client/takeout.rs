@@ -1,5 +1,6 @@
 //! Takeout sessions, to export the account's data, and the other
-//! `invokeWith…` wrappers that change how one request is handled.
+//! `invokeWith…` and `invokeAfter…` wrappers that change how one request
+//! is handled.
 
 use tg_tl::{enums, functions, types, CollectPeers, Deserializable, Identifiable, RemoteCall, Serializable};
 
@@ -124,6 +125,68 @@ impl Client {
     {
         let mut prefix = Vec::with_capacity(token.len() + 8);
         functions::InvokeWithReCaptcha::<Any>::CONSTRUCTOR_ID.serialize(&mut prefix);
+        token.to_owned().serialize(&mut prefix);
+        self.invoke_wrapped(prefix, request).await
+    }
+
+    /// Runs a request only once the message with MTProto message id
+    /// `msg_id`, sent earlier in this session, has been handled. The id is
+    /// the one MTProto gave that message, not a chat message's id.
+    pub async fn invoke_after_msg<R: RemoteCall>(&self, msg_id: i64, request: &R) -> Result<R::Return, Error>
+    where
+        R::Return: CollectPeers,
+    {
+        let mut prefix = Vec::with_capacity(12);
+        functions::InvokeAfterMsg::<Any>::CONSTRUCTOR_ID.serialize(&mut prefix);
+        msg_id.serialize(&mut prefix);
+        self.invoke_wrapped(prefix, request).await
+    }
+
+    /// Runs a request only once all the messages with these MTProto
+    /// message ids, sent earlier in this session, have been handled. The
+    /// ids are the ones MTProto gave those messages, not chat message ids.
+    pub async fn invoke_after_msgs<R: RemoteCall>(&self, msg_ids: &[i64], request: &R) -> Result<R::Return, Error>
+    where
+        R::Return: CollectPeers,
+    {
+        let mut prefix = Vec::with_capacity(12 + msg_ids.len() * 8);
+        functions::InvokeAfterMsgs::<Any>::CONSTRUCTOR_ID.serialize(&mut prefix);
+        msg_ids.to_vec().serialize(&mut prefix);
+        self.invoke_wrapped(prefix, request).await
+    }
+
+    /// Runs a request again with the `secret` that Apple's push service
+    /// delivered for the `nonce` of an `APNS_VERIFY_CHECK_*` error.
+    pub async fn invoke_with_apns_secret<R: RemoteCall>(
+        &self,
+        nonce: &str,
+        secret: &str,
+        request: &R,
+    ) -> Result<R::Return, Error>
+    where
+        R::Return: CollectPeers,
+    {
+        let mut prefix = Vec::with_capacity(nonce.len() + secret.len() + 12);
+        functions::InvokeWithApnsSecret::<Any>::CONSTRUCTOR_ID.serialize(&mut prefix);
+        nonce.to_owned().serialize(&mut prefix);
+        secret.to_owned().serialize(&mut prefix);
+        self.invoke_wrapped(prefix, request).await
+    }
+
+    /// Runs a request again with the Play Integrity `token` made for the
+    /// `nonce` of an `INTEGRITY_CHECK_CLASSIC_*` error.
+    pub async fn invoke_with_play_integrity<R: RemoteCall>(
+        &self,
+        nonce: &str,
+        token: &str,
+        request: &R,
+    ) -> Result<R::Return, Error>
+    where
+        R::Return: CollectPeers,
+    {
+        let mut prefix = Vec::with_capacity(nonce.len() + token.len() + 12);
+        functions::InvokeWithGooglePlayIntegrity::<Any>::CONSTRUCTOR_ID.serialize(&mut prefix);
+        nonce.to_owned().serialize(&mut prefix);
         token.to_owned().serialize(&mut prefix);
         self.invoke_wrapped(prefix, request).await
     }

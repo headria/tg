@@ -107,6 +107,8 @@ mod group_call_more;
 pub use group_call_more::{CallDonor, JoinCall, NewConference, StreamChannel};
 mod service;
 pub use service::ServerSalt;
+mod sms_jobs;
+pub use sms_jobs::{SmsJob, SmsJobsEligibility, SmsJobsStatus};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

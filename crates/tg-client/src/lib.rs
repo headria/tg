@@ -110,6 +110,7 @@ pub use client::{
     SavedPhoneContact, SponsoredPeer,
 };
 pub use client::{ImportKind, ReadMetric, RichCompose, ShareTheme, VoipModel};
+pub use client::{SmsJob, SmsJobsEligibility, SmsJobsStatus};
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};
