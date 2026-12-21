@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::net::IpAddr;
 use std::path::Path;
 
 use crate::peers::{text, CachedPeer};
@@ -219,6 +220,122 @@ impl SessionData {
     }
 }
 
+/// The key of a Telethon or GramJS string, and where it was used.
+fn key_session(dc_id: u8, ip: IpAddr, key: &[u8]) -> Option<SessionData> {
+    let dc_id = i32::from(dc_id);
+    let key: [u8; 256] = key.try_into().ok()?;
+    // Those strings don't say; the address does.
+    let listed = |test| {
+        [false, true]
+            .into_iter()
+            .any(|ipv6| crate::dc::tcp_address(dc_id, test, ipv6).is_some_and(|address| address.ip() == ip))
+    };
+    let test_mode = listed(true) && !listed(false);
+    let mut session = SessionData {
+        dc_id: Some(dc_id),
+        test_mode,
+        ..SessionData::default()
+    };
+    session.auth_keys.insert(dc_id, key);
+    Some(session)
+}
+
+/// A GramJS string's data centre, address and key: the address is
+/// written out, after its length.
+fn gramjs_parts(bytes: &[u8]) -> Option<(u8, IpAddr, &[u8])> {
+    let length = usize::from(u16::from_be_bytes(bytes.get(1..3)?.try_into().ok()?));
+    let address = std::str::from_utf8(bytes.get(3..3 + length)?).ok()?;
+    if bytes.len() != 3 + length + 2 + 256 {
+        return None;
+    }
+    Some((bytes[0], address.parse().ok()?, &bytes[3 + length + 2..]))
+}
+
+/// Base64 with the standard alphabet, or the URL-safe one, and padding.
+fn padded_base64(bytes: &[u8], url_safe: bool) -> String {
+    let mut text = crate::file_id::base64_encode(bytes);
+    if !url_safe {
+        text = text.replace('-', "+").replace('_', "/");
+    }
+    while text.len() % 4 != 0 {
+        text.push('=');
+    }
+    text
+}
+
+impl SessionData {
+    /// The home data centre and its address, for strings that hold one.
+    fn home_address(&self) -> Option<(i32, &[u8; 256], std::net::SocketAddr)> {
+        let dc_id = self.dc_id?;
+        let key = self.auth_keys.get(&dc_id)?;
+        Some((dc_id, key, crate::dc::tcp_address(dc_id, self.test_mode, false)?))
+    }
+
+    /// Reads a string session of Telethon (`StringSession.save()`): the
+    /// home data centre, its address and the key there. The account isn't
+    /// in it; the client finds it once connected.
+    pub fn from_telethon_string(text: &str) -> Option<Self> {
+        let bytes = crate::file_id::base64_decode(text.trim().strip_prefix('1')?)?;
+        // As long as a GramJS string with an address of 14 characters.
+        if gramjs_parts(&bytes).is_some() {
+            return None;
+        }
+        let ip = match bytes.len() {
+            263 => IpAddr::V4(<[u8; 4]>::try_from(&bytes[1..5]).ok()?.into()),
+            275 => IpAddr::V6(<[u8; 16]>::try_from(&bytes[1..17]).ok()?.into()),
+            _ => return None,
+        };
+        key_session(bytes[0], ip, &bytes[bytes.len() - 256..])
+    }
+
+    /// The session as Telethon's `StringSession` writes one, which
+    /// Telethon can sign in with. `None` without a key at home.
+    ///
+    /// Whoever has the string can act as the account.
+    pub fn to_telethon_string(&self) -> Option<String> {
+        let (dc_id, key, address) = self.home_address()?;
+        let mut out = vec![u8::try_from(dc_id).ok()?];
+        match address.ip() {
+            IpAddr::V4(ip) => out.extend(ip.octets()),
+            IpAddr::V6(ip) => out.extend(ip.octets()),
+        }
+        out.extend(address.port().to_be_bytes());
+        out.extend(key);
+        Some(format!("1{}", padded_base64(&out, true)))
+    }
+
+    /// Reads a string session of GramJS (`StringSession.save()`): the home
+    /// data centre, its address and the key there.
+    pub fn from_gramjs_string(text: &str) -> Option<Self> {
+        let bytes = crate::file_id::base64_decode(text.trim().strip_prefix('1')?)?;
+        let (dc_id, ip, key) = gramjs_parts(&bytes)?;
+        key_session(dc_id, ip, key)
+    }
+
+    /// The session as GramJS's `StringSession` writes one.
+    ///
+    /// Whoever has the string can act as the account.
+    pub fn to_gramjs_string(&self) -> Option<String> {
+        let (dc_id, key, address) = self.home_address()?;
+        let ip = address.ip().to_string();
+        let mut out = vec![u8::try_from(dc_id).ok()?];
+        out.extend(u16::try_from(ip.len()).ok()?.to_be_bytes());
+        out.extend(ip.as_bytes());
+        out.extend(address.port().to_be_bytes());
+        out.extend(key);
+        Some(format!("1{}", padded_base64(&out, false)))
+    }
+
+    /// Reads a session string of any kind this reads: Pyrogram's and
+    /// Kurigram's, Telethon's or GramJS's. With the API id, for the kinds
+    /// that name one.
+    pub fn from_any_string(text: &str) -> Option<(Self, Option<i32>)> {
+        Self::from_session_string(text)
+            .or_else(|| Self::from_telethon_string(text).map(|session| (session, None)))
+            .or_else(|| Self::from_gramjs_string(text).map(|session| (session, None)))
+    }
+}
+
 impl fmt::Debug for SessionData {
     /// Shows which data centres have a key, and never a key.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -242,6 +359,49 @@ mod tests {
     const STRING: &str = "BAAAMDkAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_wAAAAAAC9soAQ";
     const OLD_STRING: &str = "AgEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo-QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u_w8fLz9PX29_j5-vv8_f7_stBeAAA";
     const OLD_STRING_64: &str = "BQAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo-QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u_w8fLz9PX29_j5-vv8_f7_AAAAAWWgvAAB";
+
+    /// Written by Python's `struct` and `base64`, as Telethon lays them out,
+    /// over IPv4 and IPv6; and as GramJS does.
+    const TELETHON: &str = "1ApWapzMBuwABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp-goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5ufo6err7O3u7_Dx8vP09fb3-Pn6-_z9_v8=";
+    const TELETHON_V6: &str = "1ASABCyjyPfABAAAAAAAAAA4BuwABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp-goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5ufo6err7O3u7_Dx8vP09fb3-Pn6-_z9_v8=";
+    const GRAMJS: &str = "1AgAOMTQ5LjE1NC4xNjcuNDABuwABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8=";
+
+    #[test]
+    fn telethon_and_gramjs_strings_are_read_and_written() {
+        let key: [u8; 256] = core::array::from_fn(|i| i as u8);
+        let session = SessionData::from_telethon_string(TELETHON).unwrap();
+        assert_eq!(
+            (session.dc_id, session.test_mode, session.user_id),
+            (Some(2), false, None)
+        );
+        assert_eq!(session.auth_keys.get(&2), Some(&key));
+        assert_eq!(session.to_telethon_string().as_deref(), Some(TELETHON));
+
+        // Test servers are known by their address.
+        let session = SessionData::from_telethon_string(TELETHON_V6).unwrap();
+        assert_eq!((session.dc_id, session.test_mode), (Some(1), true));
+        assert_eq!(session.auth_keys.get(&1), Some(&key));
+
+        let session = SessionData::from_gramjs_string(GRAMJS).unwrap();
+        assert_eq!((session.dc_id, session.test_mode), (Some(2), true));
+        assert_eq!(session.auth_keys.get(&2), Some(&key));
+        assert_eq!(session.to_gramjs_string().as_deref(), Some(GRAMJS));
+
+        // Each read by the reader of any kind, and not by the others'.
+        for text in [TELETHON, TELETHON_V6, GRAMJS, STRING, OLD_STRING] {
+            assert!(SessionData::from_any_string(text).is_some(), "{text}");
+        }
+        assert_eq!(SessionData::from_any_string(TELETHON).unwrap().0.dc_id, Some(2));
+        assert_eq!(SessionData::from_any_string(STRING).unwrap().1, Some(12345));
+        assert!(SessionData::from_gramjs_string(TELETHON).is_none());
+        assert!(SessionData::from_telethon_string(GRAMJS).is_none());
+        assert!(SessionData::from_telethon_string(STRING).is_none());
+        assert!(SessionData::from_session_string(TELETHON).is_none());
+        assert!(SessionData::from_any_string("1AAAA").is_none());
+        // Nothing to write without a key at home.
+        assert_eq!(SessionData::default().to_telethon_string(), None);
+        assert_eq!(SessionData::default().to_gramjs_string(), None);
+    }
 
     #[test]
     fn session_strings_are_read_and_written() {
