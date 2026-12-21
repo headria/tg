@@ -369,3 +369,131 @@ impl super::Folder {
         Ok(link)
     }
 }
+
+/// Kurigram's bound methods on users and chats. The ones about a user
+/// (`block`, `common_chats`) and about a group or channel (`ban_member`,
+/// `set_title`, `join`) answer with the server's error when the peer is
+/// the wrong kind, as the requests they make do.
+impl crate::peers::CachedPeer {
+    /// Moves the chat to the archive.
+    pub async fn archive(&self, client: &Client) -> Result<(), Error> {
+        client.archive_chats(&[self.id], true).await
+    }
+
+    /// Moves the chat out of the archive.
+    pub async fn unarchive(&self, client: &Client) -> Result<(), Error> {
+        client.archive_chats(&[self.id], false).await
+    }
+
+    pub async fn block(&self, client: &Client) -> Result<(), Error> {
+        client.block(self.id).await
+    }
+
+    pub async fn unblock(&self, client: &Client) -> Result<(), Error> {
+        client.unblock(self.id).await
+    }
+
+    /// The groups and channels that the account and this user are both in.
+    pub async fn common_chats(&self, client: &Client) -> Result<Vec<crate::peers::CachedPeer>, Error> {
+        client.common_chats(self.id).await
+    }
+
+    pub async fn set_title(&self, client: &Client, title: &str) -> Result<(), Error> {
+        client.set_chat_title(self.id, title).await
+    }
+
+    pub async fn set_description(&self, client: &Client, description: &str) -> Result<(), Error> {
+        client.set_chat_about(self.id, description).await
+    }
+
+    /// Sets the group's or channel's photo from an uploaded file, or removes
+    /// it with `None`.
+    pub async fn set_photo(&self, client: &Client, photo: Option<enums::InputFile>) -> Result<(), Error> {
+        client.set_chat_photo(self.id, photo).await
+    }
+
+    /// Makes new messages delete themselves after `seconds`, or stop doing
+    /// so with 0.
+    pub async fn set_ttl(&self, client: &Client, seconds: i32) -> Result<(), Error> {
+        client.set_chat_ttl(self.id, seconds).await
+    }
+
+    pub async fn ban_member(&self, client: &Client, member: PeerId, until_date: Option<i32>) -> Result<(), Error> {
+        client.ban_member(self.id, member, until_date).await
+    }
+
+    pub async fn unban_member(&self, client: &Client, member: PeerId) -> Result<(), Error> {
+        client.unban_member(self.id, member).await
+    }
+
+    pub async fn restrict_member(
+        &self,
+        client: &Client,
+        member: PeerId,
+        permissions: super::Permissions,
+        until_date: Option<i32>,
+    ) -> Result<(), Error> {
+        client.restrict_member(self.id, member, permissions, until_date).await
+    }
+
+    pub async fn promote_member(
+        &self,
+        client: &Client,
+        member: PeerId,
+        rights: super::AdminRights,
+        rank: Option<&str>,
+    ) -> Result<(), Error> {
+        client.promote_member(self.id, member, rights, rank).await
+    }
+
+    /// Joins the group or channel.
+    pub async fn join(&self, client: &Client) -> Result<crate::peers::CachedPeer, Error> {
+        client.join_channel(self.id).await
+    }
+
+    pub async fn leave(&self, client: &Client) -> Result<(), Error> {
+        client.leave_chat(self.id).await
+    }
+
+    /// The chat's primary invite link, made anew.
+    pub async fn export_invite_link(&self, client: &Client) -> Result<String, Error> {
+        client.export_invite_link(self.id, true).await
+    }
+
+    pub async fn get_member(&self, client: &Client, member: PeerId) -> Result<Option<super::Member>, Error> {
+        client.get_member(self.id, member).await
+    }
+
+    pub fn get_members(&self, client: &Client) -> super::MemberIter {
+        client.members(self.id)
+    }
+
+    /// Adds users to the group or channel, answering with those who could
+    /// not be added.
+    pub async fn add_members(&self, client: &Client, users: &[PeerId]) -> Result<Vec<PeerId>, Error> {
+        client.add_members(self.id, users).await
+    }
+
+    /// Marks the chat as unread by hand, or no longer so.
+    pub async fn mark_unread(&self, client: &Client, unread: bool) -> Result<(), Error> {
+        client.mark_chat_unread(self.id, unread).await
+    }
+
+    /// Stops or lets messages be forwarded and saved from the chat.
+    pub async fn set_protected_content(&self, client: &Client, protected: bool) -> Result<(), Error> {
+        client.set_protected_content(self.id, protected).await
+    }
+
+    pub async fn unpin_all_messages(&self, client: &Client) -> Result<(), Error> {
+        client.unpin_all_messages(self.id, None).await
+    }
+
+    /// Mutes the chat for good, or until a Unix time.
+    pub async fn mute(&self, client: &Client, until: Option<i32>) -> Result<(), Error> {
+        client.mute_chat(self.id, until).await
+    }
+
+    pub async fn unmute(&self, client: &Client) -> Result<(), Error> {
+        client.unmute_chat(self.id).await
+    }
+}

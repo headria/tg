@@ -1141,17 +1141,30 @@ impl Client {
                     .resolve_username(username)
                     .await?
                     .ok_or(Error::Unexpected("nobody has that username"))?;
-                let channel = chat.input_channel().ok_or(Error::WrongPeer {
-                    peer: chat.id,
-                    need: "a public group or channel",
-                })?;
-                let request = functions::channels::JoinChannel {
-                    for_news: false,
-                    channel,
-                };
-                self.invoke(&request).await?
+                return self.join_channel(chat.id).await;
             }
         };
+        self.joined(answer)
+    }
+
+    /// Joins a group or channel the peer cache knows, by its id: a public
+    /// one, or one whose invite was looked at.
+    pub async fn join_channel(&self, chat: PeerId) -> Result<CachedPeer, Error> {
+        if !matches!(chat, PeerId::Channel(_)) {
+            return Err(Error::WrongPeer {
+                peer: chat,
+                need: "a public group or channel",
+            });
+        }
+        let request = functions::channels::JoinChannel {
+            for_news: false,
+            channel: self.input_channel(chat)?,
+        };
+        let answer = self.invoke(&request).await?;
+        self.joined(answer)
+    }
+
+    fn joined(&self, answer: enums::messages::ChatInviteJoinResult) -> Result<CachedPeer, Error> {
         let enums::messages::ChatInviteJoinResult::Ok(joined) = answer else {
             return Err(Error::Unexpected("joining needs a bot's web app"));
         };

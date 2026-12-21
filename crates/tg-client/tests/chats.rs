@@ -434,6 +434,10 @@ async fn dc() -> FakeDc {
         } else if is(functions::messages::EditChatAbout::CONSTRUCTOR_ID)
             || is(functions::messages::ToggleDialogPin::CONSTRUCTOR_ID)
             || is(functions::messages::EditChatAdmin::CONSTRUCTOR_ID)
+            || is(functions::messages::MarkDialogUnread::CONSTRUCTOR_ID)
+            || is(functions::contacts::Block::CONSTRUCTOR_ID)
+            || is(functions::contacts::Unblock::CONSTRUCTOR_ID)
+            || is(functions::account::UpdateNotifySettings::CONSTRUCTOR_ID)
         {
             result(true)
         } else if is(functions::channels::EditBanned::CONSTRUCTOR_ID)
@@ -442,6 +446,8 @@ async fn dc() -> FakeDc {
             || is(functions::folders::EditPeerFolders::CONSTRUCTOR_ID)
             || is(functions::channels::LeaveChannel::CONSTRUCTOR_ID)
             || is(functions::channels::EditTitle::CONSTRUCTOR_ID)
+            || is(functions::messages::SetHistoryTTL::CONSTRUCTOR_ID)
+            || is(functions::messages::ToggleNoForwards::CONSTRUCTOR_ID)
         {
             empty_updates()
         } else {
@@ -765,4 +771,86 @@ async fn searches_go_on_from_where_the_last_page_ended() {
         }
         .into()
     );
+}
+
+#[tokio::test]
+async fn a_chat_does_things_itself() {
+    let dc = dc().await;
+    let client = client(&dc).await;
+    let club = client.resolve_username("club").await.unwrap().unwrap();
+    let ada = client.resolve_username("ada").await.unwrap().unwrap();
+    let input_club: enums::InputChannel = types::InputChannel {
+        channel_id: CLUB,
+        access_hash: hash(CLUB),
+    }
+    .into();
+    let input_ada: enums::InputPeer = types::InputPeerUser {
+        user_id: ADA,
+        access_hash: hash(ADA),
+    }
+    .into();
+
+    club.archive(&client).await.unwrap();
+    club.unarchive(&client).await.unwrap();
+    let folders: Vec<i32> = requests::<functions::folders::EditPeerFolders>(&dc)
+        .into_iter()
+        .map(|request| {
+            let enums::InputFolderPeer::InputFolderPeer(folder) = &request.folder_peers[0];
+            folder.folder_id
+        })
+        .collect();
+    assert_eq!(folders, [1, 0]);
+
+    club.set_title(&client, "Renamed").await.unwrap();
+    assert_eq!(requests::<functions::channels::EditTitle>(&dc)[0].title, "Renamed");
+    club.set_description(&client, "About").await.unwrap();
+    assert_eq!(requests::<functions::messages::EditChatAbout>(&dc)[0].about, "About");
+    club.set_ttl(&client, 86_400).await.unwrap();
+    assert_eq!(requests::<functions::messages::SetHistoryTTL>(&dc)[0].period, 86_400);
+    club.set_protected_content(&client, true).await.unwrap();
+    assert!(requests::<functions::messages::ToggleNoForwards>(&dc)[0].enabled);
+
+    club.ban_member(&client, ada.id, None).await.unwrap();
+    club.unban_member(&client, ada.id).await.unwrap();
+    club.restrict_member(&client, ada.id, Permissions::default(), Some(9))
+        .await
+        .unwrap();
+    let banned = requests::<functions::channels::EditBanned>(&dc);
+    assert_eq!(banned.len(), 3);
+    assert!(banned
+        .iter()
+        .all(|request| request.channel == input_club && request.participant == input_ada));
+    club.promote_member(&client, ada.id, AdminRights::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(requests::<functions::channels::EditAdmin>(&dc)[0].channel, input_club);
+
+    // The fake answers for Ada with an admin, and for anyone else with none.
+    let member = club.get_member(&client, ada.id).await.unwrap().unwrap();
+    assert_eq!(member.status, tg_client::MemberStatus::Admin);
+    assert!(club.get_member(&client, PeerId::User(STRANGER)).await.is_err());
+    let missing = club.add_members(&client, &[ada.id]).await.unwrap();
+    assert_eq!(missing, [PeerId::User(STRANGER)]);
+    assert_eq!(club.export_invite_link(&client).await.unwrap(), "https://t.me/+NewLink");
+    assert!(requests::<functions::messages::ExportChatInvite>(&dc)[0].legacy_revoke_permanent);
+
+    assert_eq!(club.join(&client).await.unwrap().id, club.id);
+    assert_eq!(requests::<functions::channels::JoinChannel>(&dc)[0].channel, input_club);
+    club.leave(&client).await.unwrap();
+    assert_eq!(
+        requests::<functions::channels::LeaveChannel>(&dc)[0].channel,
+        input_club
+    );
+    let error = ada.join(&client).await.unwrap_err();
+    assert!(matches!(error, Error::WrongPeer { .. }), "{error:?}");
+
+    club.mark_unread(&client, true).await.unwrap();
+    assert!(requests::<functions::messages::MarkDialogUnread>(&dc)[0].unread);
+    club.mute(&client, None).await.unwrap();
+    club.unmute(&client).await.unwrap();
+    assert_eq!(requests::<functions::account::UpdateNotifySettings>(&dc).len(), 2);
+    ada.block(&client).await.unwrap();
+    ada.unblock(&client).await.unwrap();
+    assert_eq!(requests::<functions::contacts::Block>(&dc)[0].id, input_ada);
+    assert_eq!(requests::<functions::contacts::Unblock>(&dc)[0].id, input_ada);
 }
