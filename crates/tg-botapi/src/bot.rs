@@ -11,6 +11,7 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::input_file::{self, attach_name, InputFile};
+use crate::throttle::{self as limits, ChatKey, Throttle};
 use crate::{ApiError, Error};
 
 /// A Bot API method: its name, and what it returns.
@@ -32,6 +33,7 @@ struct Inner {
     http: reqwest::Client,
     timeout: Duration,
     flood_sleep_threshold: Duration,
+    throttle: Option<Throttle>,
 }
 
 impl fmt::Debug for Bot {
@@ -51,6 +53,7 @@ pub struct BotBuilder {
     client: Option<reqwest::Client>,
     timeout: Duration,
     flood_sleep_threshold: Duration,
+    throttle: Option<Throttle>,
 }
 
 impl BotBuilder {
@@ -87,6 +90,13 @@ impl BotBuilder {
         self
     }
 
+    /// Waits before sending messages past Telegram's limits: see
+    /// [`throttle`](crate::throttle).
+    pub fn throttle(mut self, throttle: Throttle) -> Self {
+        self.throttle = Some(throttle);
+        self
+    }
+
     pub fn build(self) -> Bot {
         let http = self.client.unwrap_or_else(|| {
             reqwest::Client::builder()
@@ -102,6 +112,7 @@ impl BotBuilder {
                 http,
                 timeout: self.timeout,
                 flood_sleep_threshold: self.flood_sleep_threshold,
+                throttle: self.throttle,
             }),
         }
     }
@@ -137,6 +148,7 @@ impl Bot {
             client: None,
             timeout: Duration::from_secs(60),
             flood_sleep_threshold: Duration::from_secs(60),
+            throttle: None,
         }
     }
 
@@ -165,6 +177,10 @@ impl Bot {
             .filter(|_| M::NAME == "getUpdates");
         let timeout = self.inner.timeout + Duration::from_secs(wait.unwrap_or(0));
         let url = self.url("bot", M::NAME);
+        if let Some(throttle) = self.inner.throttle.as_ref().filter(|_| limits::counts(M::NAME)) {
+            let chat = value.get("chat_id").and_then(ChatKey::of);
+            throttle.wait(chat.as_ref()).await;
+        }
         loop {
             let request = self.inner.http.post(&url).timeout(timeout);
             let request = if files.is_empty() {
