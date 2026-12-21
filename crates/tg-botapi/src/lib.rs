@@ -42,6 +42,7 @@ mod defaults;
 pub mod dispatcher;
 mod error;
 pub mod format;
+pub mod hydrate;
 mod input_file;
 pub mod keyboard;
 pub mod members;
