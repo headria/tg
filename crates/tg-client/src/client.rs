@@ -276,6 +276,14 @@ pub struct Config {
     /// parts in parallel); those over it wait their turn. `None` has no
     /// limit.
     pub max_concurrent_transmissions: Option<usize>,
+    /// Extra parameters for `initConnection`, as Kurigram's
+    /// `init_connection_params`, such as `{"tz_offset": 3600}`.
+    pub init_params: Option<enums::JSONValue>,
+    /// Asks the server to send no updates, as Kurigram's `no_updates`:
+    /// each request goes inside `invokeWithoutUpdates`, and
+    /// [`Client::next_update`] only has those in the answers to requests.
+    /// For programs that only make requests.
+    pub no_updates: bool,
 }
 
 impl Config {
@@ -308,6 +316,8 @@ impl Config {
             retry_delay: Duration::from_secs(1),
             request_timeout: None,
             max_concurrent_transmissions: None,
+            init_params: None,
+            no_updates: false,
         }
     }
 
@@ -344,7 +354,7 @@ impl Config {
                     }
                     _ => None,
                 },
-                params: None,
+                params: self.init_params.clone(),
                 query: NoQuery,
             },
         }
@@ -380,6 +390,8 @@ impl fmt::Debug for Config {
             .field("retry_delay", &self.retry_delay)
             .field("request_timeout", &self.request_timeout)
             .field("max_concurrent_transmissions", &self.max_concurrent_transmissions)
+            .field("init_params", &self.init_params)
+            .field("no_updates", &self.no_updates)
             .finish_non_exhaustive()
     }
 }
@@ -596,6 +608,13 @@ impl Client {
         match &self.business {
             // Boxed: the business path comes back here to sign in on its data centre.
             Some(target) => Box::pin(self.invoke_for_business(target, body)).await,
+            None if self.inner.config.no_updates => {
+                let mut wrapped = functions::InvokeWithoutUpdates::<functions::help::GetConfig>::CONSTRUCTOR_ID
+                    .to_le_bytes()
+                    .to_vec();
+                wrapped.extend_from_slice(&body);
+                self.invoke_serialized_here(wrapped, true).await
+            }
             None => self.invoke_serialized_here(body, true).await,
         }
     }
@@ -742,7 +761,7 @@ impl Client {
             (state.session.user_id, state.session.updates.clone())
         };
         mbox.set_self_id(user_id);
-        if user_id.is_none() {
+        if user_id.is_none() || self.inner.config.no_updates {
             mbox.stop_tracking();
             return Ok(());
         }

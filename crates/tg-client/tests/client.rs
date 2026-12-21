@@ -41,6 +41,7 @@ async fn a_request_returns_its_typed_result() {
             device_model: "test rig".into(),
             lang_code: "en".into(),
             proxy: None,
+            params: None,
         })
     );
 

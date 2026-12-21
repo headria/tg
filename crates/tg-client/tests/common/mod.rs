@@ -51,6 +51,8 @@ pub struct Init {
     pub lang_code: String,
     /// The MTProxy that the client said it came through.
     pub proxy: Option<(String, i32)>,
+    /// The extra parameters, if any.
+    pub params: Option<enums::JSONValue>,
 }
 
 /// An API call that reached the fake.
@@ -802,7 +804,7 @@ pub fn unwrap_init(body: &[u8]) -> (Option<Init>, Vec<u8>) {
     let layer = i32::deserialize(&mut cursor).unwrap();
     assert_eq!(u32::deserialize(&mut cursor).unwrap(), INIT_CONNECTION);
     let flags = i32::deserialize(&mut cursor).unwrap();
-    assert_eq!(flags & !1, 0, "no optional fields but the proxy");
+    assert_eq!(flags & !3, 0, "no optional fields but the proxy and parameters");
     let api_id = i32::deserialize(&mut cursor).unwrap();
     let device_model = String::deserialize(&mut cursor).unwrap();
     let _system_version = String::deserialize(&mut cursor).unwrap();
@@ -815,12 +817,14 @@ pub fn unwrap_init(body: &[u8]) -> (Option<Init>, Vec<u8>) {
             enums::InputClientProxy::deserialize(&mut cursor).unwrap();
         (proxy.address, proxy.port)
     });
+    let params = (flags & 2 != 0).then(|| enums::JSONValue::deserialize(&mut cursor).unwrap());
     let init = Init {
         layer,
         api_id,
         device_model,
         lang_code,
         proxy,
+        params,
     };
     (Some(init), cursor.read_to_end().to_vec())
 }

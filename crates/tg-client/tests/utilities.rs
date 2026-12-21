@@ -9,7 +9,7 @@ use common::*;
 use tg_client::dispatcher::{compose, Dispatcher};
 use tg_client::{Client, Error};
 use tg_tl::mtproto::{functions as mt_fn, types as mt};
-use tg_tl::{enums, functions, types, Deserializable, Serializable};
+use tg_tl::{enums, functions, types, Deserializable, Identifiable, Serializable};
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -284,4 +284,60 @@ async fn connections_that_wont_open_are_tried_again_too() {
             started.elapsed()
         );
     }
+}
+
+#[tokio::test]
+async fn the_connection_can_carry_parameters_and_go_without_updates() {
+    let without = functions::InvokeWithoutUpdates::<functions::help::GetConfig>::CONSTRUCTOR_ID.to_le_bytes();
+    let dc = FakeDc::start(2, move |call| {
+        // What is inside the wrapper.
+        let inner = call.query.strip_prefix(&without[..]).unwrap_or(&call.query);
+        if inner[..4] == functions::users::GetUsers::CONSTRUCTOR_ID.to_le_bytes() {
+            vec![Action::Result(vec![user(1)].to_bytes())]
+        } else {
+            vec![Action::Result(state())]
+        }
+    })
+    .await;
+    let mut config = config(&[(2, &dc)]);
+    let params: enums::JSONValue = types::JsonObject {
+        value: vec![types::JsonObjectValue {
+            key: "tz_offset".into(),
+            value: types::JsonNumber { value: 3600.0 }.into(),
+        }
+        .into()],
+    }
+    .into();
+    config.init_params = Some(params.clone());
+    config.no_updates = true;
+    let mut session = session(2, &[2]);
+    session.user_id = Some(1);
+    let client = Client::connect(config, session).await.unwrap();
+
+    let me = client.get_me().await.unwrap();
+    assert!(matches!(me, enums::User::User(user) if user.id == 1));
+    let calls = dc.calls();
+    let first = calls.iter().find(|call| call.init.is_some()).unwrap();
+    assert_eq!(first.init.as_ref().unwrap().params, Some(params));
+    // Every request asks for no updates.
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|call| call.query[..4] == without), "{calls:?}");
+
+    // And updates aren't followed.
+    let waiting = tokio::spawn({
+        let client = client.clone();
+        async move { client.next_update().await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    waiting.abort();
+    assert_eq!(dc.calls().len(), calls.len());
+
+    // By default, neither.
+    let dc = account(1, false).await;
+    let client = self::client(&dc, 1).await;
+    client.get_me().await.unwrap();
+    let calls = dc.calls();
+    assert_eq!(calls[0].init.as_ref().unwrap().params, None);
+    assert!(calls[0].is::<functions::users::GetUsers>());
 }
