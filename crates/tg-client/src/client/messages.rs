@@ -107,6 +107,15 @@ impl Message {
         }
     }
 
+    /// The message's rich content, in Telegram's blocks, if it is a rich
+    /// message.
+    pub fn rich(&self) -> Option<&enums::RichMessage> {
+        match &self.raw {
+            enums::Message::Message(m) => m.rich_message.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The text with its formatting, as HTML. See [`text`](crate::text).
     pub fn html(&self) -> String {
         text::to_html(self.text(), self.entities())
@@ -242,6 +251,9 @@ pub struct InputMessage {
     /// Suggested to a channel as a post, in its direct messages, rather than
     /// sent as a message.
     pub suggested_post: Option<super::SuggestedPost>,
+    /// A rich message, with Telegram's blocks (headings, lists, tables,
+    /// photos and more), in place of the text. See [`InputMessage::rich_html`].
+    pub rich: Option<enums::InputRichMessage>,
 }
 
 impl From<&str> for InputMessage {
@@ -359,6 +371,40 @@ impl InputMessage {
 
     pub fn effect(mut self, effect: i64) -> Self {
         self.effect = Some(effect);
+        self
+    }
+
+    /// Sends it as a rich message, which Telegram lays out from this HTML.
+    pub fn rich_html(self, html: impl Into<String>) -> Self {
+        self.rich(
+            types::InputRichMessageHTML {
+                rtl: false,
+                noautolink: false,
+                html: html.into(),
+                files: None,
+            }
+            .into(),
+        )
+    }
+
+    /// Sends it as a rich message, which Telegram lays out from this
+    /// Markdown.
+    pub fn rich_markdown(self, markdown: impl Into<String>) -> Self {
+        self.rich(
+            types::InputRichMessageMarkdown {
+                rtl: false,
+                noautolink: false,
+                markdown: markdown.into(),
+                files: None,
+            }
+            .into(),
+        )
+    }
+
+    /// Sends it as this rich message: blocks, or HTML or Markdown with the
+    /// photos and files that it names.
+    pub fn rich(mut self, rich: enums::InputRichMessage) -> Self {
+        self.rich = Some(rich);
         self
     }
 
@@ -733,7 +779,7 @@ impl Client {
                     effect: message.effect,
                     allow_paid_stars: message.paid_stars,
                     suggested_post: message.suggested_post.map(super::SuggestedPost::to_raw),
-                    rich_message: None,
+                    rich_message: message.rich.clone(),
                 })
                 .await?
             }
@@ -990,7 +1036,7 @@ impl Client {
             schedule_date: message.schedule_date,
             schedule_repeat_period: None,
             quick_reply_shortcut_id: shortcut_id,
-            rich_message: None,
+            rich_message: message.rich.clone(),
         };
         let updates = self.invoke(&request).await?;
         updates_of(&updates)

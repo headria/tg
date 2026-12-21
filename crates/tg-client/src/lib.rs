@@ -102,6 +102,7 @@ pub use client::{
     CommunityLink, ContactToken, InactiveChat, LinkRequest, LinkRequests, MemberChats, MessageLink, Nearby,
     SavedPhoneContact, SponsoredPeer,
 };
+pub use client::{ImportKind, ReadMetric, RichCompose, ShareTheme, VoipModel};
 pub use errors::{Error, RpcError};
 pub use file_id::FileId;
 pub use peers::{CachedPeer, PeerCache, PeerId, PeerKind};

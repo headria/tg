@@ -97,6 +97,8 @@ pub use story_more::{
 };
 mod auth_help;
 pub use auth_help::{login_token_of, AppUpdate, Country, DeepLinkInfo, LangPack, LangString, NearestDc, UserNote};
+mod rich_messages;
+pub use rich_messages::{ImportKind, ReadMetric, RichCompose, ShareTheme, VoipModel};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

@@ -115,7 +115,7 @@ impl Client {
             media: None,
             effect: message.effect,
             suggested_post: None,
-            rich_message: None,
+            rich_message: message.rich,
         };
         self.invoke(&request).await?;
         Ok(())

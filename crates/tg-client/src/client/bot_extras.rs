@@ -185,7 +185,7 @@ impl Client {
             message: message.text.clone(),
             media: message.media.clone(),
             reply_markup: message.reply_markup.clone(),
-            rich_message: None,
+            rich_message: message.rich.clone(),
             random_id: random_id(),
             reply_to: message.input_reply_to(),
         };
@@ -213,7 +213,7 @@ impl Client {
             message: Some(message.text.clone()),
             media: message.media.clone(),
             reply_markup: message.reply_markup.clone(),
-            rich_message: None,
+            rich_message: message.rich.clone(),
         };
         let updates = self.invoke(&request).await?;
         ephemeral_in(&updates).ok_or(Error::Unexpected("the edited message is not in the answer"))

@@ -222,7 +222,13 @@ impl InlineArticle {
 
     pub(super) fn into_raw(self, entities: Option<Vec<enums::MessageEntity>>) -> enums::InputBotInlineResult {
         let message = self.message;
-        let send_message: enums::InputBotInlineMessage = if self.kind == "article" {
+        let send_message: enums::InputBotInlineMessage = if let Some(rich) = message.rich {
+            types::InputBotInlineMessageRichMessage {
+                reply_markup: message.reply_markup,
+                rich_message: rich,
+            }
+            .into()
+        } else if self.kind == "article" {
             types::InputBotInlineMessageText {
                 no_webpage: message.no_webpage,
                 invert_media: message.invert_media,
@@ -494,7 +500,7 @@ impl Client {
             media: message.media.clone(),
             reply_markup: message.reply_markup.clone(),
             entities: Some(self.input_entities(&message.entities).await?.unwrap_or_default()),
-            rich_message: None,
+            rich_message: message.rich.clone(),
         };
         self.invoke_in_dc(dc_id, &request).await?;
         Ok(())
@@ -679,5 +685,18 @@ mod tests {
             (content.url.as_str(), content.mime_type.as_str()),
             ("https://x.org/a.jpg", "image/jpeg")
         );
+
+        let enums::InputBotInlineResult::InputBotInlineResult(rich) =
+            InlineArticle::article("3", "Rich", InputMessage::default().rich_markdown("# Hi")).into_raw(None)
+        else {
+            panic!("not a plain result")
+        };
+        let enums::InputBotInlineMessage::RichMessage(rich) = rich.send_message else {
+            panic!("not a rich message")
+        };
+        assert!(matches!(
+            rich.rich_message,
+            enums::InputRichMessage::Markdown(ref text) if text.markdown == "# Hi"
+        ));
     }
 }
