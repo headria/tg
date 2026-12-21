@@ -149,6 +149,60 @@ async fn a_handler_waits_for_the_next_message_while_others_are_handled() {
 }
 
 #[tokio::test]
+async fn a_wait_ends_even_while_its_chats_next_message_holds_the_worker() {
+    let api = FakeApi::start(|request| match request.api_method() {
+        "getMe" => ok(json!({"id": 42, "is_bot": true, "first_name": "Bot", "username": "bot"})),
+        other => panic!("{other}"),
+    })
+    .await;
+    let conversations = Conversations::new();
+    let log: Log = Arc::default();
+    let (l1, l2, talk) = (log.clone(), log.clone(), conversations.clone());
+    let dispatcher = Dispatcher::new()
+        .sequential()
+        .in_order_by_chat()
+        .conversations(&conversations)
+        .on_message(filters::command(&["order"]), move |_, message: Message| {
+            let (log, talk) = (l1.clone(), talk.clone());
+            async move {
+                let answer = talk.next_message_from(message.chat.id, 5).await?;
+                record(&log, format!("ordered {}", answer.text.unwrap()));
+                Ok(())
+            }
+        })
+        .on_message(filters::all(), move |_, message: Message| {
+            let log = l2.clone();
+            async move {
+                record(&log, format!("handled {}", message.text.unwrap()));
+                Ok(())
+            }
+        });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stopping = stop.clone();
+    let server = tokio::spawn(dispatcher.run_webhook(
+        api.bot(),
+        listener,
+        WebhookConfig::new("/bot", SECRET),
+        async move { stopping.notified().await },
+    ));
+    post(addr, said(1, -9, 5, "/order")).await;
+    until(|| conversations.waiting() == 1).await;
+    // Someone else in the chat: it waits its turn, with the only worker.
+    post(addr, said(2, -9, 6, "hello")).await;
+    post(addr, said(3, -9, 5, "tea")).await;
+    until(|| log.lock().unwrap().len() == 2).await;
+    assert_eq!(*log.lock().unwrap(), ["ordered tea", "handled hello"]);
+    stop.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn waits_take_updates_oldest_first_and_end_when_dropped() {
     let api = FakeApi::start(|_| ok(json!(true))).await;
     let ctx = tg_botapi::dispatcher::Context {

@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::conversation::Conversations;
+use crate::media_group::{Albums, Joined};
 use crate::members::ChatMembers;
 use crate::menu::Menus;
 use crate::ratelimit::RateLimiter;
@@ -117,32 +118,53 @@ impl Drop for Taken {
 pub(crate) struct Worker {
     workers: Arc<tokio::sync::Semaphore>,
     permit: std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+    /// Whether updates waiting for their chat's turn hold workers: then
+    /// the handler they wait for can't wait for one.
+    by_chat: bool,
+}
+
+/// The workers that a handler gave back, to take one from again.
+pub(crate) struct Released {
+    workers: Arc<tokio::sync::Semaphore>,
+    by_chat: bool,
 }
 
 impl Worker {
-    fn new(workers: Arc<tokio::sync::Semaphore>, permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+    fn new(workers: Arc<tokio::sync::Semaphore>, permit: tokio::sync::OwnedSemaphorePermit, by_chat: bool) -> Self {
         Self {
             workers,
             permit: std::sync::Mutex::new(Some(permit)),
+            by_chat,
         }
     }
 
-    /// Gives the handler's worker back, if it runs on one; the workers, to
-    /// take one again from.
-    pub(crate) fn release() -> Option<Arc<tokio::sync::Semaphore>> {
+    /// Gives the handler's worker back, if it runs on one.
+    pub(crate) fn release() -> Option<Released> {
         WORKER
             .try_with(|worker| {
                 worker.permit.lock().unwrap().take();
-                worker.workers.clone()
+                Released {
+                    workers: worker.workers.clone(),
+                    by_chat: worker.by_chat,
+                }
             })
             .ok()
     }
 
-    /// Waits for a worker for the handler again.
-    pub(crate) async fn rejoin(workers: Option<Arc<tokio::sync::Semaphore>>) {
-        let Some(workers) = workers else { return };
-        let permit = workers.acquire_owned().await.expect("never closed");
-        let _ = WORKER.try_with(|worker| *worker.permit.lock().unwrap() = Some(permit));
+    /// Takes a worker for the handler again: waits for one, but with
+    /// [`in_order_by_chat`](Dispatcher::in_order_by_chat) only takes one
+    /// that is free, as the updates that hold the others may be waiting
+    /// for this handler, in its chat's turn.
+    pub(crate) async fn rejoin(released: Option<Released>) {
+        let Some(Released { workers, by_chat }) = released else {
+            return;
+        };
+        let permit = if by_chat {
+            workers.try_acquire_owned().ok()
+        } else {
+            Some(workers.acquire_owned().await.expect("never closed"))
+        };
+        let _ = WORKER.try_with(|worker| *worker.permit.lock().unwrap() = permit);
     }
 }
 
@@ -159,6 +181,9 @@ struct Table {
     /// Keeps the updates of those who send too much from the groups.
     limiter: Option<RateLimiter>,
     groups: BTreeMap<i32, Vec<Matcher>>,
+    /// The albums being put together, whose later messages go to them
+    /// before anything else, routes' included.
+    albums: Vec<Albums>,
 }
 
 type Route = Arc<(Table, Arc<dyn Fn(BoxError) + Send + Sync>)>;
@@ -235,6 +260,7 @@ pub struct Dispatcher {
     commands: Vec<BotCommand>,
     set_commands: bool,
     command_groups: Vec<crate::commands::CommandGroup>,
+    media_group_wait: Duration,
 }
 
 impl Default for Dispatcher {
@@ -277,6 +303,7 @@ impl Dispatcher {
             commands: Vec::new(),
             set_commands: false,
             command_groups: Vec::new(),
+            media_group_wait: crate::media_group::WAIT,
         }
     }
 
@@ -375,6 +402,7 @@ impl Dispatcher {
         self.kinds.extend(route.kinds);
         self.commands.extend(route.commands);
         self.command_groups.extend(route.command_groups);
+        self.table.albums.extend(route.table.albums.iter().cloned());
         Arc::new((route.table, route.on_error))
     }
 
@@ -535,6 +563,58 @@ impl Dispatcher {
             }),
         );
         self.group = group;
+        self
+    }
+
+    /// [Albums](crate::media_group): the messages of a media group, in
+    /// chats, channels and business accounts, given to the handler
+    /// together, in order, once they have all come. The filter decides by
+    /// the album's first message to come; the others go only to the
+    /// album. Messages that aren't in a media group go on to the group's
+    /// other handlers.
+    pub fn on_media_group<H, F>(mut self, filter: Filter<Message>, handler: H) -> Self
+    where
+        H: Fn(Context, Vec<Message>) -> F + Send + Sync + 'static,
+        F: Future<Output = HandlerResult> + Send + 'static,
+    {
+        let albums = Albums::new(self.media_group_wait);
+        self.table.albums.push(albums.clone());
+        self.kinds.extend(["channel_post", "business_message"]);
+        let handler = Arc::new(handler);
+        let taken = || Some(Box::pin(async { Err(StopPropagation.into()) }) as BoxFuture);
+        self.add(
+            "message",
+            Arc::new(move |ctx, update| {
+                let message = crate::media_group::messages(update).next()?;
+                message.media_group_id.as_ref()?;
+                if let Some(Joined::Added) = albums.join(message, false) {
+                    return taken();
+                }
+                if !filter.check(message, ctx) {
+                    return None;
+                }
+                let Some(Joined::Started(key)) = albums.join(message, true) else {
+                    // Another of its messages started it just now.
+                    return taken();
+                };
+                let (albums, handler, ctx) = (albums.clone(), handler.clone(), ctx.clone());
+                Some(Box::pin(async move {
+                    // The rest of the album is handled meanwhile, even one
+                    // by one.
+                    let workers = Worker::release();
+                    let album = albums.whole(&key).await;
+                    Worker::rejoin(workers).await;
+                    handler(ctx, album).await
+                }) as BoxFuture)
+            }),
+        )
+    }
+
+    /// How long [albums](Self::on_media_group) added from now on wait for
+    /// more of their messages, since the last came:
+    /// [a second](crate::media_group::WAIT) unless set.
+    pub fn media_group_wait(mut self, wait: Duration) -> Self {
+        self.media_group_wait = wait;
         self
     }
 
@@ -761,6 +841,10 @@ impl Intake {
             },
             None => update,
         };
+        // Before its chat's turn too: the album's first message waits there.
+        if self.table.albums.iter().any(|albums| albums.take(&update)) {
+            return;
+        }
         // With one worker, the next update waits here for the permit, so
         // they are handled in order.
         let permit = self.workers.clone().acquire_owned().await.expect("never closed");
@@ -772,7 +856,7 @@ impl Intake {
         let Some(Some(lane)) = lane else {
             let workers = self.workers.clone();
             tokio::spawn(async move {
-                let worker = Worker::new(workers, permit);
+                let worker = Worker::new(workers, permit, false);
                 WORKER.scope(worker, dispatch(&table, &on_error, &ctx, &update)).await;
                 drop(taken);
             });
@@ -791,7 +875,7 @@ impl Intake {
         tokio::spawn(async move {
             let mut next = Some((update, permit, taken));
             while let Some((update, permit, taken)) = next {
-                let worker = Worker::new(workers.clone(), permit);
+                let worker = Worker::new(workers.clone(), permit, true);
                 WORKER.scope(worker, dispatch(&table, &on_error, &ctx, &update)).await;
                 drop(taken);
                 let mut lanes = lanes.lock().unwrap();

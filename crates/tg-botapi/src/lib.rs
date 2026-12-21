@@ -49,6 +49,7 @@ pub mod hydrate;
 pub mod i18n;
 mod input_file;
 pub mod keyboard;
+pub mod media_group;
 pub mod members;
 pub mod menu;
 mod polling;
