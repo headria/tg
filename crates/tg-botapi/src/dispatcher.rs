@@ -39,6 +39,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::conversation::Conversations;
+use crate::menu::Menus;
 use crate::types::*;
 use crate::webhook::WebhookConfig;
 use crate::{Bot, Error};
@@ -75,7 +77,62 @@ type Matcher = Arc<dyn Fn(&Context, &Update) -> Option<BoxFuture> + Send + Sync>
 type Hook = Arc<dyn Fn(Context) -> BoxFuture + Send + Sync>;
 /// The updates waiting for their chat's turn, by chat, for chats whose
 /// updates are being handled.
-type Lanes = Arc<std::sync::Mutex<HashMap<i64, VecDeque<(Update, tokio::sync::OwnedSemaphorePermit)>>>>;
+type Lanes = Arc<std::sync::Mutex<HashMap<i64, VecDeque<(Update, tokio::sync::OwnedSemaphorePermit, Taken)>>>>;
+
+/// Counts an update as taken in until it is handled.
+struct Taken(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Taken {
+    fn new(taken: &Arc<tokio::sync::watch::Sender<usize>>) -> Self {
+        taken.send_modify(|taken| *taken += 1);
+        Self(taken.clone())
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        self.0.send_modify(|taken| *taken -= 1);
+    }
+}
+
+/// The worker that a handler runs on: given back while the handler waits
+/// in a [conversation](crate::conversation), so that other updates (the
+/// one waited for among them) aren't held up by it.
+pub(crate) struct Worker {
+    workers: Arc<tokio::sync::Semaphore>,
+    permit: std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+}
+
+impl Worker {
+    fn new(workers: Arc<tokio::sync::Semaphore>, permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+        Self {
+            workers,
+            permit: std::sync::Mutex::new(Some(permit)),
+        }
+    }
+
+    /// Gives the handler's worker back, if it runs on one; the workers, to
+    /// take one again from.
+    pub(crate) fn release() -> Option<Arc<tokio::sync::Semaphore>> {
+        WORKER
+            .try_with(|worker| {
+                worker.permit.lock().unwrap().take();
+                worker.workers.clone()
+            })
+            .ok()
+    }
+
+    /// Waits for a worker for the handler again.
+    pub(crate) async fn rejoin(workers: Option<Arc<tokio::sync::Semaphore>>) {
+        let Some(workers) = workers else { return };
+        let permit = workers.acquire_owned().await.expect("never closed");
+        let _ = WORKER.try_with(|worker| *worker.permit.lock().unwrap() = Some(permit));
+    }
+}
+
+tokio::task_local! {
+    static WORKER: Worker;
+}
 
 /// Runs handlers for a bot's updates. See [the module](self).
 pub struct Dispatcher {
@@ -88,6 +145,7 @@ pub struct Dispatcher {
     on_error: Arc<dyn Fn(BoxError) + Send + Sync>,
     start_hooks: Vec<Hook>,
     stop_hooks: Vec<Hook>,
+    conversations: Option<Conversations>,
 }
 
 impl Default for Dispatcher {
@@ -126,6 +184,7 @@ impl Dispatcher {
             on_error: Arc::new(|error| eprintln!("tg-botapi: a handler failed: {error}")),
             start_hooks: Vec::new(),
             stop_hooks: Vec::new(),
+            conversations: None,
         }
     }
 
@@ -154,6 +213,29 @@ impl Dispatcher {
     pub fn in_order_by_chat(mut self) -> Self {
         self.by_chat = true;
         self
+    }
+
+    /// Offers the updates to handlers' [waits](crate::conversation) before
+    /// the handlers, and asks for messages and button presses, the kinds
+    /// its waits take (other kinds waited for need a handler, or
+    /// [`allow`](Self::allow)).
+    pub fn conversations(mut self, conversations: &Conversations) -> Self {
+        self.kinds.extend(["message", "callback_query"]);
+        self.conversations = Some(conversations.clone());
+        self
+    }
+
+    /// Asks for a kind of update, such as `"poll_answer"`, that no handler
+    /// takes: for waits.
+    pub fn allow(mut self, kind: &'static str) -> Self {
+        self.kinds.insert(kind);
+        self
+    }
+
+    /// Runs the buttons of [menus](crate::menu), as a handler of button
+    /// presses in the current group.
+    pub fn menus(self, menus: &Menus) -> Self {
+        self.add("callback_query", Arc::new(menus.matcher()))
     }
 
     /// Drops the updates that came while the bot wasn't running, before
@@ -275,6 +357,11 @@ impl Dispatcher {
 
     /// Runs the handlers that an update calls for, group by group.
     pub async fn dispatch(&self, ctx: &Context, update: &Update) {
+        if let Some(conversations) = &self.conversations {
+            if conversations.offer(update.clone(), ctx).is_none() {
+                return;
+            }
+        }
         dispatch(&self.groups, &self.on_error, ctx, update).await;
     }
 
@@ -405,15 +492,19 @@ impl Dispatcher {
 
     /// Runs the start hooks, and sets up the workers.
     async fn start(self, ctx: &Context) -> (Intake, OnError, Vec<Hook>) {
+        if let Some(conversations) = &self.conversations {
+            conversations.start();
+        }
         run_hooks(&self.start_hooks, &self.on_error, ctx).await;
         let intake = Intake {
             groups: Arc::new(self.groups),
             workers: Arc::new(tokio::sync::Semaphore::new(self.workers)),
-            size: self.workers,
+            taken: Arc::new(tokio::sync::watch::channel(0).0),
             lanes: Arc::default(),
             by_chat: self.by_chat,
             on_error: self.on_error.clone(),
             ctx: ctx.clone(),
+            conversations: self.conversations,
         };
         (intake, self.on_error, self.stop_hooks)
     }
@@ -434,28 +525,41 @@ type OnError = Arc<dyn Fn(BoxError) + Send + Sync>;
 pub(crate) struct Intake {
     groups: Arc<BTreeMap<i32, Vec<Matcher>>>,
     workers: Arc<tokio::sync::Semaphore>,
-    size: usize,
+    /// How many updates were taken in and not yet handled.
+    taken: Arc<tokio::sync::watch::Sender<usize>>,
     lanes: Lanes,
     by_chat: bool,
     on_error: OnError,
     ctx: Context,
+    conversations: Option<Conversations>,
 }
 
 impl Intake {
     /// Waits for a worker, then hands the update over: to a task of its
     /// own, or to its chat's turn.
     pub(crate) async fn take(&self, update: Update) {
+        // Before waiting for a worker: the handler waiting may hold it.
+        let update = match &self.conversations {
+            Some(conversations) => match conversations.offer(update, &self.ctx) {
+                Some(update) => update,
+                None => return,
+            },
+            None => update,
+        };
         // With one worker, the next update waits here for the permit, so
         // they are handled in order.
         let permit = self.workers.clone().acquire_owned().await.expect("never closed");
+        let taken = Taken::new(&self.taken);
         let (groups, on_error, ctx) = (self.groups.clone(), self.on_error.clone(), self.ctx.clone());
         let lane = self
             .by_chat
             .then(|| update.chat().map(|chat| chat.id).or(update.from().map(|user| user.id)));
         let Some(Some(lane)) = lane else {
+            let workers = self.workers.clone();
             tokio::spawn(async move {
-                dispatch(&groups, &on_error, &ctx, &update).await;
-                drop(permit);
+                let worker = Worker::new(workers, permit);
+                WORKER.scope(worker, dispatch(&groups, &on_error, &ctx, &update)).await;
+                drop(taken);
             });
             return;
         };
@@ -463,17 +567,18 @@ impl Intake {
             let mut lanes = self.lanes.lock().unwrap();
             if let Some(waiting) = lanes.get_mut(&lane) {
                 // Its chat's task takes it after those before it.
-                waiting.push_back((update, permit));
+                waiting.push_back((update, permit, taken));
                 return;
             }
             lanes.insert(lane, VecDeque::new());
         }
-        let lanes = self.lanes.clone();
+        let (lanes, workers) = (self.lanes.clone(), self.workers.clone());
         tokio::spawn(async move {
-            let mut next = Some((update, permit));
-            while let Some((update, permit)) = next {
-                dispatch(&groups, &on_error, &ctx, &update).await;
-                drop(permit);
+            let mut next = Some((update, permit, taken));
+            while let Some((update, permit, taken)) = next {
+                let worker = Worker::new(workers.clone(), permit);
+                WORKER.scope(worker, dispatch(&groups, &on_error, &ctx, &update)).await;
+                drop(taken);
                 let mut lanes = lanes.lock().unwrap();
                 next = lanes.get_mut(&lane).and_then(VecDeque::pop_front);
                 if next.is_none() {
@@ -485,8 +590,12 @@ impl Intake {
 
     /// Waits until every update taken in was handled.
     async fn finish(&self) {
-        let all = u32::try_from(self.size).unwrap_or(u32::MAX);
-        drop(self.workers.acquire_many(all).await.expect("never closed"));
+        // Handlers still waiting for updates won't get them.
+        if let Some(conversations) = &self.conversations {
+            conversations.stop();
+        }
+        let mut taken = self.taken.subscribe();
+        let _ = taken.wait_for(|taken| *taken == 0).await;
     }
 }
 

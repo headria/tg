@@ -37,10 +37,12 @@
 //! Bot tokens never appear in errors or in debug output.
 
 mod bot;
+pub mod conversation;
 pub mod dispatcher;
 mod error;
 mod input_file;
 pub mod keyboard;
+pub mod menu;
 mod polling;
 pub mod session;
 pub mod types;
