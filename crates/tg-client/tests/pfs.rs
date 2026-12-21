@@ -270,3 +270,58 @@ async fn without_the_option_there_are_no_temporary_keys() {
     assert!(state.binds.is_empty());
     assert!(state.calls.iter().all(|call| call.key_id == perm_id()));
 }
+
+#[tokio::test]
+async fn the_next_key_waits_for_answers_but_not_for_ever() {
+    // getConfig is never answered.
+    let dc = FakeDc::start(2, |call| {
+        if call.is::<functions::help::GetNearestDc>() {
+            vec![Action::Result(nearest_dc(2))]
+        } else {
+            Vec::new()
+        }
+    })
+    .await;
+    let mut config = pfs_config(&dc, Duration::from_secs(4));
+    config.pfs_switch_wait = Duration::from_millis(600);
+    let client = Client::connect(config, session(2, &[2])).await.unwrap();
+    nearest(&client).await;
+    let first = client.temp_key_id().await.unwrap().unwrap();
+    let asking = client.clone();
+    let _unanswered = tokio::spawn(async move { asking.invoke(&functions::help::GetConfig {}).await });
+    wait_until("getConfig went", Duration::from_secs(2), || {
+        dc.calls().iter().any(|call| call.is::<functions::help::GetConfig>())
+    })
+    .await;
+
+    wait_until("a second key is bound", Duration::from_secs(10), || {
+        dc.binds().len() == 2
+    })
+    .await;
+    let ready = Instant::now();
+    let second = dc.binds()[1].temp_key_id;
+    // The new key's own connection says which application this is as it
+    // binds; getConfig going again under it is what shows the move.
+    let resent = |dc: &FakeDc| {
+        dc.calls()
+            .iter()
+            .any(|call| call.key_id == second && call.is::<functions::help::GetConfig>())
+    };
+    // Traffic stays under the first key while the answer may still come.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!resent(&dc), "moved before the wait was over");
+    assert_eq!(client.temp_key_id().await.unwrap(), Some(first));
+
+    // Then it moves, and the request goes again under the new key.
+    wait_until("getConfig went again", Duration::from_secs(2), || resent(&dc)).await;
+    let waited = ready.elapsed();
+    assert!(waited >= Duration::from_millis(500), "after {waited:?}");
+    assert_eq!(client.temp_key_id().await.unwrap(), Some(second));
+    let asked = dc
+        .calls()
+        .iter()
+        .filter(|call| call.is::<functions::help::GetConfig>())
+        .count();
+    assert_eq!(asked, 2);
+    assert_eq!(dc.state.lock().unwrap().unknown_keys, 0);
+}

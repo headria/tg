@@ -40,10 +40,6 @@ const POLL_SPACING: Duration = Duration::from_millis(250);
 const PING_DISCONNECT_MARGIN: Duration = Duration::from_secs(15);
 /// How many times in a row the connection may fail before the task gives up.
 const MAX_FAILURES: u32 = 5;
-/// How long the requests on their way may take to be answered under the
-/// old temporary key, once the next one is ready. Those that take longer
-/// are sent again under the new one.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait to try again after the next temporary key failed.
 const RENEW_RETRY: Duration = Duration::from_secs(5);
 /// The most time before a temporary key expires that the next one is made.
@@ -114,6 +110,8 @@ pub(crate) struct TempKeys {
     pub server_keys: Option<Vec<PublicKey>>,
     /// How long each step may take.
     pub step_timeout: Duration,
+    /// How long the next key waits for answers to come under the last.
+    pub switch_wait: Duration,
 }
 
 /// A temporary key that is bound, and its session.
@@ -473,7 +471,8 @@ impl Sender {
                 match result {
                     Ok(ready) => {
                         self.ready = Some(ready);
-                        self.drain_until = Instant::now() + DRAIN_TIMEOUT;
+                        let wait = self.temp_keys.as_ref().map_or(Duration::ZERO, |keys| keys.switch_wait);
+                        self.drain_until = Instant::now() + wait;
                     }
                     // The current key still works for a while.
                     Err(_) => self.renew_at = Some(Instant::now() + RENEW_RETRY),

@@ -249,6 +249,11 @@ pub struct Config {
     /// leaks later can't read what they carried. A day is usual. Temporary
     /// keys are not saved with the session. Not for CDN connections.
     pub pfs: Option<Duration>,
+    /// With [`pfs`](Self::pfs): once the next temporary key is ready, how
+    /// long traffic stays under the last one for the answers of requests
+    /// sent under it. Those still unanswered then go again under the new
+    /// key.
+    pub pfs_switch_wait: Duration,
     /// The data centres' public RSA keys, for servers that are not
     /// Telegram's. `None` uses Telegram's own.
     pub server_keys: Option<Vec<tg_crypto::rsa::PublicKey>>,
@@ -278,6 +283,7 @@ impl Config {
             save_interval: Duration::from_secs(10),
             cdn_downloads: true,
             pfs: None,
+            pfs_switch_wait: Duration::from_secs(10),
             server_keys: None,
         }
     }
@@ -346,6 +352,7 @@ impl fmt::Debug for Config {
             .field("dc_addresses", &self.dc_addresses)
             .field("catch_up", &self.catch_up)
             .field("pfs", &self.pfs)
+            .field("pfs_switch_wait", &self.pfs_switch_wait)
             .finish_non_exhaustive()
     }
 }
@@ -1114,6 +1121,7 @@ impl Client {
                     dc,
                     server_keys,
                     step_timeout,
+                    switch_wait: inner.config.pfs_switch_wait,
                 };
                 let bound = temp_keys.create(&mut conn, None).await?;
                 Keying::Temporary(Box::new((temp_keys, bound)))
