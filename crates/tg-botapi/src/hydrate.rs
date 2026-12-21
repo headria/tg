@@ -22,7 +22,7 @@
 use crate::bot::Request;
 use crate::methods::*;
 use crate::types::*;
-use crate::Bot;
+use crate::{ApiError, Bot, Error};
 
 /// Sets an optional parameter when there is a value for it.
 fn with<R, V>(request: R, value: Option<V>, set: impl FnOnce(R, V) -> R) -> R {
@@ -121,6 +121,48 @@ impl Message {
         };
         bot.set_message_reaction(self.chat.id, self.message_id)
             .reaction(reactions)
+    }
+}
+
+impl Message {
+    /// The `file_id` of the message's photo (its largest size), animation,
+    /// audio, file, video, round video, voice note or sticker.
+    pub fn file_id(&self) -> Option<&str> {
+        let id = self
+            .photo
+            .iter()
+            .max_by_key(|size| size.width * size.height)
+            .map(|size| &size.file_id)
+            .or(self.animation.as_ref().map(|file| &file.file_id))
+            .or(self.audio.as_ref().map(|file| &file.file_id))
+            .or(self.document.as_ref().map(|file| &file.file_id))
+            .or(self.video.as_ref().map(|file| &file.file_id))
+            .or(self.video_note.as_ref().map(|file| &file.file_id))
+            .or(self.voice.as_ref().map(|file| &file.file_id))
+            .or(self.sticker.as_ref().map(|file| &file.file_id))?;
+        Some(id)
+    }
+
+    /// Downloads the message's [file](Self::file_id).
+    pub async fn download(&self, bot: &Bot) -> Result<bytes::Bytes, Error> {
+        bot.download_file(self.file_or_error()?).await
+    }
+
+    /// Downloads the message's [file](Self::file_id) to disk. See
+    /// [`Bot::download_to`].
+    pub async fn download_to(&self, bot: &Bot, destination: impl AsRef<std::path::Path>) -> Result<u64, Error> {
+        bot.download_file_to(self.file_or_error()?, destination).await
+    }
+
+    fn file_or_error(&self) -> Result<&str, Error> {
+        self.file_id().ok_or_else(|| {
+            Error::Api(ApiError {
+                code: 400,
+                description: "the message has no file".into(),
+                retry_after: None,
+                migrate_to_chat_id: None,
+            })
+        })
     }
 }
 

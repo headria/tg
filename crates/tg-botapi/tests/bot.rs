@@ -352,3 +352,65 @@ async fn long_polling_may_wait_longer_than_other_requests() {
     assert_eq!(update.update_id, 1);
     assert!(matches!(bot.close().await, Err(Error::Http(_))));
 }
+
+#[tokio::test]
+async fn files_download_to_disk() {
+    let big = "x".repeat(300_000);
+    let body = big.clone();
+    let api = FakeApi::start(move |request| {
+        if request.path.ends_with("/missing.pdf") {
+            (404, json!({"ok": false}))
+        } else if request.path.starts_with("/file/") {
+            (200, json!(body))
+        } else if request.json()["file_id"] == "gone" {
+            ok(json!({"file_id": "gone", "file_unique_id": "AgAE", "file_path": "documents/missing.pdf"}))
+        } else {
+            ok(json!({"file_id": "BQAC", "file_unique_id": "AgAD", "file_path": "documents/file_3.pdf"}))
+        }
+    })
+    .await;
+    let bot = api.bot();
+    let dir = std::env::temp_dir().join(format!("tg-botapi-download-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.join("file.pdf");
+
+    let written = bot.download_file_to("BQAC", &to).await.unwrap();
+    assert_eq!(written, big.len() as u64 + 2);
+    assert_eq!(std::fs::read(&to).unwrap(), format!("\"{big}\"").into_bytes());
+    assert_eq!(api.last().path, format!("/file/bot{TOKEN}/documents/file_3.pdf"));
+
+    // Refused: what was there stays.
+    assert!(bot.download_file_to("gone", &to).await.is_err());
+    assert_eq!(std::fs::metadata(&to).unwrap().len(), written);
+
+    // From a local Bot API server, the path is on its disk.
+    let copy = dir.join("copy.pdf");
+    let local = bot.download_to(to.to_str().unwrap(), &copy).await.unwrap();
+    assert_eq!(
+        (local, std::fs::read(&copy).unwrap()),
+        (written, std::fs::read(&to).unwrap())
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_download_cut_short_leaves_no_file() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await.unwrap();
+        // Promises a thousand bytes and sends ten.
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n0123456789")
+            .await
+            .unwrap();
+    });
+    let bot = Bot::builder(TOKEN).api_url(format!("http://{address}")).build();
+    let to = std::env::temp_dir().join(format!("tg-botapi-cut-{}.bin", std::process::id()));
+    assert!(bot.download_to("documents/file.bin", &to).await.is_err());
+    assert!(!to.exists());
+}

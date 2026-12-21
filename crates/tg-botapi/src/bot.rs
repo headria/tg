@@ -303,17 +303,72 @@ impl Bot {
 
     /// Downloads a file by its `file_id`, up to 20 MB on Telegram's server.
     pub async fn download_file(&self, file_id: &str) -> Result<Bytes, Error> {
+        let path = self.file_path(file_id).await?;
+        self.download(&path).await
+    }
+
+    /// [`download`](Self::download)s to a file on disk, a part at a time,
+    /// as grammY's files plugin does. Returns how many bytes it wrote. A
+    /// download that fails part of the way leaves no file behind; one that
+    /// the server refuses leaves the destination as it was.
+    pub async fn download_to(&self, file_path: &str, destination: impl AsRef<std::path::Path>) -> Result<u64, Error> {
+        let destination = destination.as_ref();
+        if std::path::Path::new(file_path).is_absolute() {
+            return Ok(tokio::fs::copy(file_path, destination).await?);
+        }
+        let url = self.url("file/bot", file_path);
+        let mut response = self
+            .inner
+            .http
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(Error::http)?;
+        let mut file = tokio::fs::File::create(destination).await?;
+        let result = write_out(&mut response, &mut file).await;
+        drop(file);
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(destination).await;
+        }
+        result
+    }
+
+    /// [`download_file`](Self::download_file)s to a file on disk, as
+    /// [`download_to`](Self::download_to) does.
+    pub async fn download_file_to(
+        &self,
+        file_id: &str,
+        destination: impl AsRef<std::path::Path>,
+    ) -> Result<u64, Error> {
+        let path = self.file_path(file_id).await?;
+        self.download_to(&path, destination).await
+    }
+
+    async fn file_path(&self, file_id: &str) -> Result<String, Error> {
         let file = self.get_file(file_id).await?;
-        let path = file.file_path.ok_or_else(|| {
+        file.file_path.ok_or_else(|| {
             Error::Api(ApiError {
                 code: 400,
                 description: "the file has no path to download it from".into(),
                 retry_after: None,
                 migrate_to_chat_id: None,
             })
-        })?;
-        self.download(&path).await
+        })
     }
+}
+
+/// Writes a response's body to a file as it comes.
+async fn write_out(response: &mut reqwest::Response, file: &mut tokio::fs::File) -> Result<u64, Error> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut written = 0;
+    while let Some(chunk) = response.chunk().await.map_err(Error::http)? {
+        file.write_all(&chunk).await?;
+        written += chunk.len() as u64;
+    }
+    file.flush().await?;
+    Ok(written)
 }
 
 /// An upload, with its bytes at hand.

@@ -316,3 +316,57 @@ async fn queries_and_join_requests_answer_themselves() {
         ("declineChatJoinRequest".into(), json!({"chat_id": CHAT, "user_id": 5}))
     );
 }
+
+#[tokio::test]
+async fn a_message_downloads_its_file() {
+    let api = FakeApi::start(|request| {
+        if request.path.starts_with("/file/") {
+            (200, json!("bytes"))
+        } else {
+            let id = request.json()["file_id"].as_str().unwrap().to_owned();
+            ok(json!({"file_id": id, "file_unique_id": "u", "file_path": format!("photos/{id}.jpg")}))
+        }
+    })
+    .await;
+    let bot = api.bot();
+    let size = |id: &str, side: i64| json!({"file_id": id, "file_unique_id": id, "width": side, "height": side});
+    let mut value = message_value(3);
+    value["photo"] = json!([size("small", 90), size("large", 800), size("middle", 320)]);
+    let photo: Message = parse(value);
+    assert_eq!(photo.file_id(), Some("large"));
+    assert_eq!(&photo.download(&bot).await.unwrap()[..], b"\"bytes\"");
+    assert_eq!(api.requests()[0].json(), json!({"file_id": "large"}));
+    let to = std::env::temp_dir().join(format!("tg-botapi-photo-{}.jpg", std::process::id()));
+    assert_eq!(photo.download_to(&bot, &to).await.unwrap(), 7);
+    assert_eq!(std::fs::read(&to).unwrap(), b"\"bytes\"");
+    std::fs::remove_file(&to).unwrap();
+
+    let file = |kind: &str, extra: Value| -> Message {
+        let mut value = message_value(4);
+        let mut media = json!({"file_id": kind, "file_unique_id": "u"});
+        for (key, field) in extra.as_object().unwrap() {
+            media[key] = field.clone();
+        }
+        value[kind] = media;
+        parse(value)
+    };
+    let side = json!({"width": 1, "height": 1, "duration": 1});
+    assert_eq!(file("animation", side.clone()).file_id(), Some("animation"));
+    assert_eq!(file("audio", json!({"duration": 1})).file_id(), Some("audio"));
+    assert_eq!(file("document", json!({})).file_id(), Some("document"));
+    assert_eq!(file("video", side.clone()).file_id(), Some("video"));
+    assert_eq!(
+        file("video_note", json!({"length": 1, "duration": 1})).file_id(),
+        Some("video_note")
+    );
+    assert_eq!(file("voice", json!({"duration": 1})).file_id(), Some("voice"));
+    let sticker = json!({"type": "regular", "width": 1, "height": 1, "is_animated": false, "is_video": false});
+    assert_eq!(file("sticker", sticker).file_id(), Some("sticker"));
+
+    let text = plain();
+    assert_eq!(text.file_id(), None);
+    assert!(text.download(&bot).await.is_err());
+    assert!(text.download_to(&bot, &to).await.is_err());
+    assert!(!to.exists());
+    assert_eq!(api.requests().len(), 4);
+}
