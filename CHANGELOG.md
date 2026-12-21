@@ -3,7 +3,7 @@
 All notable changes to the crates of this workspace. They share one
 version.
 
-## Unreleased
+## 0.1.0 (2026-12-21)
 
 The first release.
 

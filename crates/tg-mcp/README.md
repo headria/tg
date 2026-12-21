@@ -12,7 +12,7 @@ and talks to Telegram directly: no bot and no server in between.
 **1. Install it.** Rust 1.82 or later is needed.
 
 ```sh
-cargo install --git https://github.com/headria/tg tg-mcp
+cargo install tg-mcp
 ```
 
 **2. Sign in once**, in a terminal, with an `api_id` and `api_hash` from

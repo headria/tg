@@ -9,8 +9,8 @@ An async Telegram client over MTProto, for **user accounts** (userbots, custom c
 
 ```toml
 [dependencies]
-tg-client = { git = "https://github.com/headria/tg" }
-tg-tl = { git = "https://github.com/headria/tg" }  # only for raw requests
+tg-client = "0.1"
+tg-tl = "0.1"  # only for raw requests
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -203,7 +203,7 @@ println!("{nearest:?}");
 
 ## Find a method
 
-A few of each kind. `cargo doc -p tg-client --open` has them all.
+A few of each kind. [docs.rs](https://docs.rs/tg-client) has them all.
 
 | To work with | Look at |
 |---|---|

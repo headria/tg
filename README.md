@@ -4,6 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/headria/tg/actions/workflows/ci.yml"><img src="https://github.com/headria/tg/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://crates.io/crates/tg-client"><img src="https://img.shields.io/crates/v/tg-client?label=tg-client" alt="tg-client on crates.io"></a>
+  <a href="https://crates.io/crates/tg-bot"><img src="https://img.shields.io/crates/v/tg-bot?label=tg-bot" alt="tg-bot on crates.io"></a>
+  <a href="https://crates.io/crates/tg-mcp"><img src="https://img.shields.io/crates/v/tg-mcp?label=tg-mcp" alt="tg-mcp on crates.io"></a>
   <img src="https://img.shields.io/badge/rust-1.82%2B-orange" alt="Rust 1.82 or later">
   <img src="https://img.shields.io/badge/API%20layer-237-26A5E4" alt="Telegram API layer 237">
   <img src="https://img.shields.io/badge/Bot%20API-10.5-26A5E4" alt="Bot API 10.5">
@@ -34,12 +37,13 @@ An async Telegram client library, bot framework and MCP server in pure Rust. No 
 
 ```toml
 [dependencies]
-tg-client = { git = "https://github.com/headria/tg" }  # user accounts
-tg-bot = { git = "https://github.com/headria/tg" }     # bots
+tg-client = "0.1"  # user accounts
+tg-bot = "0.1"     # bots
 tokio = { version = "1", features = ["full"] }
 ```
 
-Not on crates.io yet, so depend on the repository.
+API reference: [tg-client](https://docs.rs/tg-client), [tg-bot](https://docs.rs/tg-bot),
+[tg-tl](https://docs.rs/tg-tl).
 
 ## User account
 
@@ -112,7 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## AI assistant
 
 ```sh
-cargo install --git https://github.com/headria/tg tg-mcp
+cargo install tg-mcp
 export TG_API_ID=12345 TG_API_HASH=your_api_hash
 tg-mcp login --session ~/.tg-mcp.session
 
@@ -163,8 +167,7 @@ TG_BOT_TOKEN=... cargo run -p tg-bot --example echo
 | [`echo`](crates/tg-bot/examples/echo.rs) | `tg-bot` | A bot over the Bot API |
 | [`plugins`](crates/tg-bot/examples/plugins.rs) | `tg-bot` | Wizards, command menus, formatting, rate limits |
 
-The `tg-client` ones need `TG_API_ID` and `TG_API_HASH`. For the API reference, run
-`cargo doc --workspace --all-features --no-deps --open`.
+The `tg-client` ones need `TG_API_ID` and `TG_API_HASH`.
 
 ## FAQ
 

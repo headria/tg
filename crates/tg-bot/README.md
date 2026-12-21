@@ -11,7 +11,7 @@ dispatcher, sessions, conversations, menus and webhooks built in. Part of
 
 ```toml
 [dependencies]
-tg-bot = { git = "https://github.com/headria/tg" }
+tg-bot = "0.1"
 tokio = { version = "1", features = ["full"] }
 ```
 

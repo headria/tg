@@ -19,6 +19,9 @@ sqlite = ["dep:rusqlite"]
 # The `filters::regex` filter.
 regex = ["dep:regex"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 tg-tl.workspace = true
 tg-crypto.workspace = true
