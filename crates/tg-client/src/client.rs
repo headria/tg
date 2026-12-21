@@ -101,6 +101,10 @@ mod rich_messages;
 pub use rich_messages::{ImportKind, ReadMetric, RichCompose, ShareTheme, VoipModel};
 mod secret_chats;
 pub use secret_chats::{file_key_of, media_of, SecretChats, SecretEvent, SecretFile};
+mod calls;
+pub use calls::{CallKey, CallProtocol, CallRef, HangUp, IncomingCall, OutgoingCall};
+mod group_call_more;
+pub use group_call_more::{CallDonor, JoinCall, NewConference, StreamChannel};
 mod reaction_lists;
 pub use reaction_lists::{
     ArchivedKind, AvailableReaction, EmojiGroup, EmojiGroupKind, EmojiKeywords, FeaturedSets, PaidReactionPrivacy,

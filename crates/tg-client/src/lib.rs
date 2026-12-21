@@ -101,6 +101,10 @@ pub use client::{
     SearchPosition, Transcription,
 };
 pub use client::{
+    CallDonor, CallKey, CallProtocol, CallRef, HangUp, IncomingCall, JoinCall, NewConference, OutgoingCall,
+    StreamChannel,
+};
+pub use client::{
     CommunityLink, ContactToken, InactiveChat, LinkRequest, LinkRequests, MemberChats, MessageLink, Nearby,
     SavedPhoneContact, SponsoredPeer,
 };

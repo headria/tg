@@ -201,7 +201,7 @@ impl CallMemberIter {
 }
 
 /// The call that an answer's updates are about.
-fn call_in(updates: &enums::Updates) -> Option<GroupCall> {
+pub(super) fn call_in(updates: &enums::Updates) -> Option<GroupCall> {
     updates_of(updates).iter().find_map(|update| match update {
         enums::Update::GroupCall(update) => Some(GroupCall::from_raw(&update.call)),
         _ => None,
